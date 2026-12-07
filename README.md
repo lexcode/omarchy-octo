@@ -1,0 +1,130 @@
+# Octo for Omarchy
+
+Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar. A note in the bar (with the song beside it while one plays) opens a keyboard-driven panel with what you'd reach for in Octo's own apps:
+
+- **Now**: the song playing, here or in Octo Player, with seek, volume, like, shuffle and repeat, then the queue or synced lyrics.
+- **Search**: your library first, then the artists, albums and songs Octo finds online. Anything found online plays straight away, streamed by Octo.
+- **Keep** (`L` on a song found online): Octo downloads it into your library. Whole albums work too. Follow it under Library → Downloads.
+- **Library**: your playlists, liked songs, albums, artists, recently played, and downloads.
+- **Home**: Made for you (Liked Songs, New Releases, Rediscover, Deep Cuts), your stations, popular right now, recently played, recently added and most played.
+- **Explore**: charts, Octo's genre and decade lists, albums to explore and genres.
+- **Pages** for albums, artists (top songs, with the ones you don't have yet, and albums), playlists, stations, charts and genres, with Play, Shuffle and Like or Keep.
+- **Stations keep going**: play one and the widget asks Octo for its next songs as the queue runs out.
+
+## In sync with Octo Player
+
+- **Octo Player playing on this computer.** The widget shows its song live (position, cover, queue, lyrics), and its buttons, media keys and scroll wheel control Octo Player. Octo Player publishes its song over MPRIS, and the widget knows it by name.
+- **Playing here.** Songs play in mpv, and the queue is saved to your Octo server, so apps that read the saved queue show the same song.
+- **One player at a time.** Start something in Octo Player and the widget's player pauses. Start something in the panel and Octo Player pauses.
+- **Play here** (or `c`) moves what plays in Octo Player, or last played on another device, to this computer, from the same song and second.
+
+## Before you start: an Octo server
+
+This plugin is a client. It plays music from an [Octo](https://github.com/winters27/octo) server that you host yourself, in front of [Navidrome](https://www.navidrome.org/). It doesn't work without one. Octo's [Get started](https://github.com/winters27/octo#get-started) sets one up with Docker (`./install.sh`), with or without a Navidrome you already run.
+
+The address the plugin needs is Octo's, port **5274**, not Navidrome's own (4533): pointed at Navidrome you get your library and nothing from Octo.
+
+| Octo runs | Address to use |
+| --- | --- |
+| On this computer | `http://localhost:5274` |
+| On another machine at home | `http://192.168.1.20:5274` (its LAN address) |
+| Away from home, over [Tailscale](https://tailscale.com) | `http://<machine name>:5274` or its `100.x` address |
+| Behind your own domain and reverse proxy | `https://music.example.com` |
+
+Outside your own network, use HTTPS or Tailscale.
+
+Sign in with your **Navidrome** username and password, the same login as Octo Player.
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/lexcode/omarchy-octo.git --enable
+```
+
+The Octo note appears in the bar. Click it and connect with the server's address and your Navidrome login. It is checked against the server and saved to `~/.config/omarchy-octo/config.json` (mode 600). It never goes into the plugin folder and never appears on a command line. The password itself never goes over the network: each request carries a salted token (Subsonic token authentication), a new one every time.
+
+To open the panel with Omarchy's music key, add to `~/.config/hypr/bindings.lua`:
+
+```lua
+o.rebind("SUPER + SHIFT + M", "Octo", { panel = "lexcode.octo" })
+```
+
+Update with `omarchy plugin update lexcode.octo`.
+
+### Dependencies
+
+On the computer: everything ships with Omarchy: `python3` (standard library only, no packages), `mpv`, and the shell.
+
+On the server: Octo, which brings Navidrome. Against a plain Navidrome the plugin works as a library player, without Octo's search online, stations, charts and downloads.
+
+## Use
+
+Click the bar widget for the panel, middle-click to play or pause, scroll to skip.
+
+| Key | Does |
+| --- | --- |
+| `1`–`5` | Now, Search, Library, Home, Explore |
+| `/` | Search |
+| `j` `k` / `↑` `↓`, `g` `G` | Move, first, last |
+| `Enter` | Play the song (with the rest of its album or list), or open |
+| `Space` | Play / pause |
+| `h` `l` / `←` `→` | Seek 10 s on Now; switch list in Library |
+| `n` / `a` | Play next / add to queue |
+| `L` | Like; on a song found online, Keep (download it into your library) |
+| `R` | Radio from the song |
+| `A` / `o` | Go to artist / album |
+| `m` or right click | The row's menu |
+| `s` / `r` | Shuffle / repeat |
+| `x`, `J` `K` | Remove from the queue, move it down / up |
+| `y` | Queue or lyrics |
+| `c` | Play here |
+| `Esc` | Close the menu, go back, close |
+
+Songs and albums found online carry a globe; one you kept shows a check until it lands in your library.
+
+From scripts: `omarchy-shell octo status | playPause | next | previous | stop | shuffle | continueHere`.
+
+## How it works
+
+| File | What |
+| --- | --- |
+| `Service.qml` | All state: the local player, Octo Player found over MPRIS, the server's saved queue, and which one is in use. |
+| `BarWidget.qml` | The bar icon and label. It loads the panel on first open and drops it a minute after it closes. |
+| `Panel.qml`, `components/` | The panel: tabs, pages, row menu, keys. |
+| `OctoModel.js` | Pure helpers (matching, rows, formatting), tested with node. |
+| `backend/octo.py` | The only code that talks to the server. A worker that starts on demand and exits after 3 idle minutes. Standard library only, with bounded responses, checked ids and plain text. |
+
+Network use: only your Octo server, only when you use the panel or something plays. While the panel is open and Octo plays elsewhere, it looks at the server's queue every 30 seconds; while Library → Downloads shows a download on its way, every 4 seconds. Nothing polls while the panel is closed. Covers are cached in `~/.cache/omarchy-octo`.
+
+## Troubleshooting
+
+| You see | Try |
+| --- | --- |
+| **Can't reach the Octo server.** | Open `http://<address>:5274/admin` in a browser on this computer. Check `http://` vs `https://` and the port (`:5274` unless a reverse proxy serves Octo). From outside your home network, connect Tailscale or use your public domain. A self-signed HTTPS certificate is refused: use plain `http://` on your LAN, or a real certificate. |
+| **That address doesn't answer like an Octo server.** | The address reaches something else: the wrong port, a router page or a login page. Use Octo's address, without a path such as `/app`. |
+| **server redirected elsewhere (login proxy?)** | A login proxy (Authelia, Authentik, Cloudflare Access…) sits in front of Octo. The plugin never follows a redirect to another host. Let `/rest/` through the proxy without its login. |
+| **Octo refused the username or password.** | Sign in with your Navidrome login, as in Octo Player. If Navidrome checks passwords against a directory (LDAP, a reverse-proxy login), token sign-in can't work. |
+| Search finds only your library, Home has no stations or charts | The address is Navidrome's (4533), not Octo's (5274), or Octo's online search is off. Connect again with Octo's address. |
+| A kept song stays in Downloads as Failed | The row says why. Octo's dashboard (`/admin`) has its sources (Soulseek, YouTube, Lidarr) and each download's log. |
+| **mpv didn't start.** / no sound | Run `mpv --version`. Check the output device with Omarchy's audio panel (`SUPER + CTRL + A`). |
+| The widget doesn't follow Octo Player | It follows Octo Player on this computer. From another device, open the panel and press **Play here** (`c`). |
+| Something else | Run any helper command from a terminal to see the full error, for example `python3 ~/.config/omarchy/plugins/lexcode.octo/backend/octo.py search '{"q": "love"}'`. |
+
+## Develop
+
+```bash
+scripts/test.sh                                         # python + node tests
+omarchy plugin validate .
+python3 backend/octo.py search '{"q": "love"}'          # any helper command, from a terminal
+```
+
+## Remove
+
+```bash
+omarchy plugin remove lexcode.octo
+rm -rf ~/.config/omarchy-octo ~/.cache/omarchy-octo     # settings (your login) and covers
+```
+
+## License
+
+MIT
