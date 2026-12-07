@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- The bar shows Octo's octopus when nothing plays, including once a queue has finished, instead of a pause sign. The note and the song show while something plays; the pause sign only while a song is paused.
+
 ## 1.0.0
 
 - Octo in the bar, built on the Kima plugin's panel: Now, Search, Library, Home and Explore, with album, artist, playlist, station, chart and genre pages, a row menu and keyboard control.

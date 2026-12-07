@@ -733,6 +733,10 @@ Item {
   }
 
   readonly property bool playing: source === "local" ? localPlaying : source === "app" ? appPlaying : false
+  // Paused in a player that is still open. A finished queue is not paused:
+  // mpv has exited, or Octo Player has stopped.
+  readonly property bool paused: source === "local" ? localRunning && localPaused && localCurrent !== null
+    : source === "app" && !!appPlayer && appPlayer.playbackState === MprisPlaybackState.Paused
   readonly property bool hasMedia: current !== null
   readonly property real position: source === "local" ? localPosition : source === "app" ? appPosition
     : source === "remote" ? server.position : 0

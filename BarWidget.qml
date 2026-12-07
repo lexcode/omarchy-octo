@@ -3,9 +3,10 @@ import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
 import "OctoModel.js" as Model
+import "components"
 
-// Octo in the bar: a note while idle, the song beside it while something
-// plays, here or in Octo Player. Left or right click opens the panel,
+// Octo in the bar: a note and the song while something plays, here or in
+// Octo Player; a pause sign while it is paused; Octo's octopus otherwise. Left or right click opens the panel,
 // middle click plays or pauses, the wheel skips. All state lives in
 // Service.qml; the panel is built on first open and dropped a while after
 // it closes.
@@ -16,6 +17,7 @@ BarWidget {
   property var octo: null
   readonly property var track: octo ? octo.current : null
   readonly property bool playing: !!octo && octo.playing
+  readonly property bool paused: !!octo && octo.paused
   readonly property bool hasMedia: !!octo && octo.hasMedia
   readonly property string title: track ? String(track.title || "") : ""
   readonly property string artist: track ? String(track.artist || "") : ""
@@ -133,11 +135,20 @@ BarWidget {
     anchors.centerIn: parent
     spacing: Style.space(6)
 
+    OctoLogo {
+      anchors.verticalCenter: parent.verticalCenter
+      visible: !root.playing && !root.paused
+      height: Math.round(glyph.implicitHeight * 0.8)
+      width: Math.round(height * implicitWidth / implicitHeight)
+      color: Qt.darker(root.barFg, 1.5)
+    }
+
     Text {
       id: glyph
       textFormat: Text.PlainText
       anchors.verticalCenter: parent.verticalCenter
-      text: root.hasMedia && !root.playing ? root.iconPause : root.iconMusic
+      visible: root.playing || root.paused
+      text: root.playing ? root.iconMusic : root.iconPause
       property real dim: root.playing ? 1 : 1.5
       color: Qt.darker(root.barFg, dim)
       font.family: root.fontFamily
@@ -154,8 +165,7 @@ BarWidget {
       height: glyph.height
       clip: true
       anchors.verticalCenter: parent.verticalCenter
-      visible: root.showTitle && root.hasMedia && !root.vertical && root.title !== ""
-        && !!root.octo && root.octo.source !== "remote"
+      visible: root.showTitle && (root.playing || root.paused) && !root.vertical && root.title !== ""
 
       Text {
         id: labelText

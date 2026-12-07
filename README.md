@@ -1,6 +1,6 @@
 # Octo for Omarchy
 
-Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar. A note in the bar (with the song beside it while one plays) opens a keyboard-driven panel with what you'd reach for in Octo's own apps:
+Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar. Octo's octopus in the bar (a note and the song while one plays, a pause sign while it's paused) opens a keyboard-driven panel with what you'd reach for in Octo's own apps:
 
 - **Now**: the song playing, here or in Octo Player, with seek, volume, like, shuffle and repeat, then the queue or synced lyrics.
 - **Search**: your library first, then the artists, albums and songs Octo finds online. Anything found online plays straight away, streamed by Octo.
@@ -127,4 +127,4 @@ rm -rf ~/.config/omarchy-octo ~/.cache/omarchy-octo     # settings (your login) 
 
 ## License
 
-MIT
+MIT, except the octopus in `components/OctoLogo.qml`: Octo's logo, from [Octo Player](https://github.com/winters27/octo-player) (GPL-3.0).
