@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "lexcode.octo",
+  "name": "Octo",
+  "version": "1.0.0",
+  "author": "lexcode",
+  "license": "MIT",
+  "description": "Your Octo music server in a bar panel: search your library and everything Octo finds online, Made for you, stations and charts, keep songs into your library, queue and lyrics. Follows Octo Player when it plays on this computer, and hands playback over between them.",
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Octo",
+    "description": "Octo music: what plays here or in Octo Player, search, your library, Home and Explore. Click for the panel, middle-click to play or pause, scroll to skip.",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showTitle": true,
+      "maxLabelWidth": 200
+    },
+    "schema": [
+      {
+        "key": "showTitle",
+        "type": "boolean",
+        "label": "Show the song in the bar",
+        "description": "Show the playing title and artist beside the icon.",
+        "defaultValue": true
+      },
+      {
+        "key": "maxLabelWidth",
+        "type": "integer",
+        "label": "Maximum label width",
+        "description": "Longer titles scroll while playing.",
+        "min": 80,
+        "max": 600,
+        "step": 10,
+        "defaultValue": 200
+      }
+    ]
+  }
+}

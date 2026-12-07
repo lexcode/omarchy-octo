@@ -1,0 +1,229 @@
+"""Tests for backend/octo.py that need no server: run with
+python3 -m unittest discover -s tests"""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+import octo  # noqa: E402
+
+
+class Untrusted(unittest.TestCase):
+    def test_text_is_flattened_and_bounded(self):
+        self.assertEqual(octo.text("a\nb\r\x00c"), "a b c")
+        self.assertEqual(len(octo.text("x" * 5000)), octo.MAX_TEXT)
+        self.assertEqual(octo.text(None), "")
+
+    def test_markup_stays_text(self):
+        # The shell shows it as plain text; the helper passes it on unchanged.
+        s = octo.song({"id": "a1", "title": '<img src="https://example.invalid/t">'})
+        self.assertEqual(s["title"], '<img src="https://example.invalid/t">')
+
+    def test_ids_are_checked(self):
+        self.assertEqual(octo.safe_id("cmx0h2mvl04n33tg12s8n82md"), "cmx0h2mvl04n33tg12s8n82md")
+        for bad in ["", "../etc", "a b", "a;rm", "x" * 300, None]:
+            with self.assertRaises(octo.Fail):
+                octo.safe_id(bad)
+        self.assertIsNone(octo.song({"id": "../x", "title": "t"}))
+
+    def test_numbers_are_clamped(self):
+        self.assertEqual(octo.number("12"), 12)
+        self.assertEqual(octo.number("junk"), 0)
+        self.assertEqual(octo.number(10**12), 10**9)
+        self.assertEqual(octo.number(-5), 0)
+
+
+class Normalised(unittest.TestCase):
+    def test_subsonic_song(self):
+        s = octo.song({"id": "s1", "title": "Go Easy", "artist": "GTA", "album": "VI", "albumId": "al1",
+                       "coverArt": "al1_abc", "duration": "192", "track": 7, "starred": "2026-01-01"})
+        self.assertEqual(s["cover"], "al1_abc")
+        self.assertEqual(s["duration"], 192)
+        self.assertTrue(s["starred"])
+
+    def test_outside_song_is_marked(self):
+        s = octo.song({"id": "ext-deezer-song-12345", "title": "Go", "isExternal": True})
+        self.assertTrue(s["external"])
+        self.assertFalse(octo.song({"id": "s1", "title": "Go"})["external"])
+        # The mark survives the trip through the shell's queue.
+        back = octo.queue_arg({"songs": [s]})[0]
+        self.assertTrue(back["external"])
+
+    def test_octo_playlists_are_marked(self):
+        self.assertEqual(octo.playlist({"id": "p1", "name": "Deep Cuts", "octoList": "deepCuts"})["octo"], "deepCuts")
+        self.assertEqual(octo.playlist({"id": "p2", "name": "Mine"})["octo"], "")
+
+    def test_top_songs_take_library_and_outside_songs(self):
+        body = {"entry": [{"rank": 1, "song": {"id": "s1", "title": "A"}},
+                          {"rank": 2, "song": {"id": "ext-deezer-song-9", "title": "B", "isExternal": True}},
+                          {"rank": 3}]}
+        self.assertEqual([s["id"] for s in octo.top_songs(body)], ["s1", "ext-deezer-song-9"])
+
+    def test_download(self):
+        d = octo.download({"key": "acq-1", "title": "Go", "artist": "A", "state": "Downloading", "progress": 1.7})
+        self.assertEqual((d["state"], d["progress"], d["songId"]), ("downloading", 1.0, ""))
+        self.assertEqual(octo.download({"id": "x", "progress": "junk"})["progress"], -1.0)
+        half = octo.download({"id": "y", "state": "downloading", "bytesDone": 50, "bytesTotal": 200, "note": "From YouTube"})
+        self.assertEqual((half["progress"], half["note"]), (0.25, "From YouTube"))
+        self.assertEqual(octo.download({"id": "z", "state": "done", "note": "Kept the version"})["note"], "")
+
+
+class Config(unittest.TestCase):
+    def test_check_config(self):
+        # The password is kept as typed: it may start or end with a space.
+        self.assertEqual(octo.check_config(" https://m.example/ ", "me", " pw "), ("https://m.example", "me", " pw "))
+        for args in [("ftp://x", "u", "k"), ("https://x", "", "k"), ("https://x", "u", "")]:
+            with self.assertRaises(octo.Fail):
+                octo.check_config(*args)
+
+    def test_configure_writes_private_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "config.json")
+            with mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": path}), \
+                    mock.patch.object(octo, "call", return_value={"type": "navidrome", "serverVersion": "0.65.0"}):
+                r = octo.cmd_configure({"url": "https://m.example", "username": "me", "password": "secret"})
+            self.assertTrue(r["configured"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path) as f:
+                self.assertEqual(json.load(f)["password"], "secret")
+            self.assertNotIn("password", r)
+
+    def test_password_never_travels(self):
+        import hashlib
+        import urllib.parse
+        url = octo.api_url(("https://m.example", "me", "secret"), "stream", {"id": "s1"})
+        self.assertNotIn("secret", url)
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.assertEqual(q["t"], hashlib.md5(("secret" + q["s"]).encode()).hexdigest())
+        # A new salt every time.
+        other = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(octo.api_url(("https://m", "me", "secret"), "ping")).query))
+        self.assertNotEqual(q["s"], other["s"])
+
+
+class Stations(unittest.TestCase):
+    def test_more_leaves_out_what_is_queued(self):
+        with mock.patch.object(octo, "call", return_value={"stationSongs": {"entry": [{"id": "n1", "title": "x"}]}}) as call:
+            r = octo.cmd_stationmore({"id": "st-1", "after": ["a", "../bad", "b"], "count": 20}, ("https://m", "u", "k"))
+        self.assertEqual(call.call_args.kwargs["after"], ["a", "b"])
+        self.assertEqual([s["id"] for s in r["songs"]], ["n1"])
+
+    def test_own_playlists_leave_octo_lists_out(self):
+        lists = {"playlists": {"playlist": [{"id": "p1", "name": "Mine"}, {"id": "p2", "name": "Deep Cuts", "octoList": "deepCuts"}]}}
+        with mock.patch.object(octo, "call", return_value=lists):
+            r = octo.cmd_library({"kind": "playlists"}, ("https://m", "u", "k"))
+        self.assertEqual([p["id"] for p in r["items"]], ["p1"])
+
+
+class SaveQueue(unittest.TestCase):
+    def test_window_around_current(self):
+        ids = ["s%d" % i for i in range(400)]
+        with mock.patch.object(octo, "call") as call:
+            octo.cmd_savequeue({"ids": ids, "index": 300, "position": 12.5}, ("https://m", "u", "k"))
+        kwargs = call.call_args.kwargs
+        self.assertEqual(kwargs["current"], "s300")
+        self.assertEqual(kwargs["id"][0], "s250")
+        self.assertEqual(len(kwargs["id"]), 150)  # s250..s399
+        self.assertEqual(kwargs["position"], 12500)
+
+    def test_bad_ids_are_dropped(self):
+        with mock.patch.object(octo, "call") as call:
+            octo.cmd_savequeue({"ids": ["ok1", "../bad", "ok2"], "index": 1}, ("https://m", "u", "k"))
+        self.assertEqual(call.call_args.kwargs["id"], ["ok1", "ok2"])
+
+
+class Redirects(unittest.TestCase):
+    """The token is in the query: it must not follow a redirect to another
+    host (a login proxy)."""
+
+    def serve(self, handler):
+        import http.server
+        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)  # cleanups run last first: after shutdown
+        self.addCleanup(srv.shutdown)
+        return "http://127.0.0.1:%d" % srv.server_port
+
+    def test_other_host_is_refused_same_host_is_followed(self):
+        import http.server
+        seen = []
+
+        class Other(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *a):
+                pass
+
+        other = self.serve(Other)
+
+        class Octo(Other):
+            def do_GET(self):
+                if self.path.startswith("/away"):
+                    self.send_response(302)
+                    self.send_header("Location", other + "/login?redirect_url=" + self.path)
+                    self.end_headers()
+                elif self.path.startswith("/here"):
+                    self.send_response(302)
+                    self.send_header("Location", "/ok")
+                    self.end_headers()
+                else:
+                    super().do_GET()
+
+        octo_url = self.serve(Octo)
+        with self.assertRaises(octo.Fail):
+            octo.fetch(octo_url + "/away?t=token&s=salt", 100)
+        self.assertEqual(seen, [])
+        data, _ = octo.fetch(octo_url + "/here", 100)
+        self.assertEqual(data, b"{}")
+
+
+class Player(unittest.TestCase):
+    def test_two_quick_plays_start_one_mpv(self):
+        started = []
+        song = {"type": "song", "id": "s1", "title": "T", "artist": "A", "duration": 1}
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}), \
+                mock.patch.object(octo, "mpv_alive", side_effect=lambda: threading.Event().wait(0.05) or bool(started)), \
+                mock.patch.object(octo, "mpv_command"), \
+                mock.patch.object(octo.subprocess, "Popen", side_effect=lambda *a, **k: started.append(1)):
+            threads = [threading.Thread(target=octo.start_queue, args=(("https://m", "u", "k"), [song], 0))
+                       for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(started), 1)
+
+    def test_artist_songs_keep_album_order(self):
+        def call(_cfg, endpoint, **p):
+            if endpoint == "getArtist":
+                return {"artist": {"id": "ar", "name": "X", "album": [
+                    {"id": "old", "name": "Old", "year": 1990}, {"id": "new", "name": "New", "year": 2020}]}}
+            return {"album": {"song": [{"id": p["id"] + "1", "title": "a"}, {"id": p["id"] + "2", "title": "b"}]}}
+
+        with mock.patch.object(octo, "call", side_effect=call):
+            r = octo.cmd_artistsongs({"id": "ar"}, ("https://m", "u", "k"))
+        self.assertEqual([s["id"] for s in r["songs"]], ["new1", "new2", "old1", "old2"])
+
+
+class Worker(unittest.TestCase):
+    def test_unknown_command_is_an_error_not_a_crash(self):
+        with self.assertRaises(octo.Fail):
+            octo.run("nope", {})
+
+    def test_status_without_config(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": os.path.join(d, "none.json")}):
+            self.assertEqual(octo.run("status", {}), {"configured": False, "reason": "not configured"})
+
+
+if __name__ == "__main__":
+    unittest.main()
