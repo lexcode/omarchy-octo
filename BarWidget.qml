@@ -140,7 +140,7 @@ BarWidget {
       visible: !root.playing && !root.paused
       height: Math.round(glyph.implicitHeight * 0.8)
       width: Math.round(height * implicitWidth / implicitHeight)
-      color: Qt.darker(root.barFg, 1.5)
+      color: root.barFg
     }
 
     Text {
