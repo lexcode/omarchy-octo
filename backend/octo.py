@@ -467,7 +467,7 @@ def _start_queue(cfg, queue, index):
         os.unlink(socket_path())
     except FileNotFoundError:
         pass
-    subprocess.Popen(
+    proc = subprocess.Popen(
         [
             "mpv",
             "--no-video",
@@ -487,6 +487,8 @@ def _start_queue(cfg, queue, index):
         start_new_session=True,  # keeps playing through a shell reload
         close_fds=True,
     )
+    # reaps mpv when it exits, or it stays a zombie until this helper does
+    threading.Thread(target=proc.wait, daemon=True).start()
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         if mpv_alive():

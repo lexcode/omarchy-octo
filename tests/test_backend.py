@@ -3,9 +3,11 @@ python3 -m unittest discover -s tests"""
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -186,14 +188,15 @@ class Redirects(unittest.TestCase):
 
 
 class Player(unittest.TestCase):
-    def test_two_quick_plays_start_one_mpv(self):
+    def test_two_quick_plays_start_one_mpv_and_reap_it(self):
         started = []
+        real_popen = subprocess.Popen
         song = {"type": "song", "id": "s1", "title": "T", "artist": "A", "duration": 1}
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}), \
                 mock.patch.object(octo, "mpv_alive", side_effect=lambda: threading.Event().wait(0.05) or bool(started)), \
                 mock.patch.object(octo, "mpv_command"), \
-                mock.patch.object(octo.subprocess, "Popen", side_effect=lambda *a, **k: started.append(1)):
+                mock.patch.object(octo.subprocess, "Popen", side_effect=lambda *a, **k: started.append(real_popen(["true"])) or started[-1]):
             threads = [threading.Thread(target=octo.start_queue, args=(("https://m", "u", "k"), [song], 0))
                        for _ in range(4)]
             for t in threads:
@@ -201,6 +204,10 @@ class Player(unittest.TestCase):
             for t in threads:
                 t.join()
         self.assertEqual(len(started), 1)
+        deadline = time.monotonic() + 5
+        while started[0].returncode is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNotNone(started[0].returncode)  # waited on: no zombie left
 
     def test_artist_songs_keep_album_order(self):
         def call(_cfg, endpoint, **p):
