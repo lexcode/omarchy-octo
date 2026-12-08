@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- Volume from anywhere: `omarchy-shell octo volumeUp`, `volumeDown` and `setVolume <0-100>`, for keybindings and scripts. The README shows how to bind them, with play/pause, in `~/.config/hypr/bindings.lua`.
+- The README follows the marketplace's layout: a preview, install, remove and keybindings near the top.
+
 ## 1.1.0
 
 - The bar shows Octo's octopus when nothing plays, including once a queue has finished, instead of a pause sign. The note and the song show while something plays; the pause sign only while a song is paused.
