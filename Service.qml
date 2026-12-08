@@ -879,6 +879,9 @@ Item {
     function stop(): void { root.stop() }
     function shuffle(): void { root.shuffleLibrary() }
     function continueHere(): void { root.continueHere() }
+    function volumeUp(): void { root.setVolume(Math.min(100, Math.round(root.shownVolume) + 5)) }
+    function volumeDown(): void { root.setVolume(Math.max(0, Math.round(root.shownVolume) - 5)) }
+    function setVolume(percent: int): void { root.setVolume(Model.clamp(percent, 0, 100)) }
     function status(): string {
       var c = root.current
       return JSON.stringify({ source: root.source, playing: root.playing, id: c && c.id ? c.id : "",
