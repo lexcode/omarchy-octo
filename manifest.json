@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "lexcode.octo",
   "name": "Octo",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "author": "lexcode",
   "license": "MIT",
   "description": "Your Octo music server in a bar panel: search your library and everything Octo finds online, Made for you, stations and charts, keep songs into your library, queue and lyrics. Follows Octo Player when it plays on this computer, and hands playback over between them.",

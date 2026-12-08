@@ -1,6 +1,12 @@
 # Octo for Omarchy
 
-Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar. A note in the bar (with the song beside it while one plays) opens a keyboard-driven panel with what you'd reach for in Octo's own apps:
+Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar.
+
+![The Octo panel open under its bar widget: the song playing, its controls and the queue](preview.png)
+
+## Features
+
+Octo's octopus in the bar (a note and the song while one plays, a pause sign while it's paused) opens a keyboard-driven panel with what you'd reach for in Octo's own apps:
 
 - **Now**: the song playing, here or in Octo Player, with seek, volume, like, shuffle and repeat, then the queue or synced lyrics.
 - **Search**: your library first, then the artists, albums and songs Octo finds online. Anything found online plays straight away, streamed by Octo.
@@ -43,11 +49,7 @@ omarchy plugin add https://github.com/lexcode/omarchy-octo.git --enable
 
 The Octo note appears in the bar. Click it and connect with the server's address and your Navidrome login. It is checked against the server and saved to `~/.config/omarchy-octo/config.json` (mode 600). It never goes into the plugin folder and never appears on a command line. The password itself never goes over the network: each request carries a salted token (Subsonic token authentication), a new one every time.
 
-To open the panel with Omarchy's music key, add to `~/.config/hypr/bindings.lua`:
-
-```lua
-o.rebind("SUPER + SHIFT + M", "Octo", { panel = "lexcode.octo" })
-```
+To open it from the keyboard, see [Keybindings and scripts](#keybindings-and-scripts).
 
 Update with `omarchy plugin update lexcode.octo`.
 
@@ -56,6 +58,21 @@ Update with `omarchy plugin update lexcode.octo`.
 On the computer: everything ships with Omarchy: `python3` (standard library only, no packages), `mpv`, and the shell.
 
 On the server: Octo, which brings Navidrome. Against a plain Navidrome the plugin works as a library player, without Octo's search online, stations, charts and downloads.
+
+## Remove
+
+Stop Octo's player first (it keeps playing on its own after the shell restarts), then remove the plugin:
+
+```bash
+omarchy-shell octo stop
+omarchy plugin remove lexcode.octo
+```
+
+Your server address and login stay in `~/.config/omarchy-octo/` and covers in `~/.cache/omarchy-octo/`, so reinstalling signs you straight back in. To delete them as well:
+
+```bash
+rm -rf ~/.config/omarchy-octo ~/.cache/omarchy-octo
+```
 
 ## Use
 
@@ -82,7 +99,25 @@ Click the bar widget for the panel, middle-click to play or pause, scroll to ski
 
 Songs and albums found online carry a globe; one you kept shows a check until it lands in your library.
 
-From scripts: `omarchy-shell octo status | playPause | next | previous | stop | shuffle | continueHere`.
+## Keybindings and scripts
+
+Omarchy's media keys control the player Omarchy's media switcher has picked, and the volume keys set the system volume. Octo's own player isn't one of the players that switcher sees, so to control Octo from anywhere, bind its commands in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.rebind("SUPER + SHIFT + M", "Octo", { panel = "lexcode.octo" })  -- the panel, on Omarchy's Music key
+o.bind("SUPER + CTRL + M", "Octo play/pause", { ipc = "octo.playPause" }, { locked = true })
+o.bind("SUPER + CTRL + BRACKETRIGHT", "Octo volume up", { ipc = "octo.volumeUp" }, { locked = true, repeating = true })
+o.bind("SUPER + CTRL + BRACKETLEFT", "Octo volume down", { ipc = "octo.volumeDown" }, { locked = true, repeating = true })
+```
+
+Any key works; check what's free with `omarchy menu keybindings --print`. The same commands work from a script or a terminal:
+
+```bash
+omarchy-shell octo playPause          # also: next, previous, stop, shuffle, continueHere
+omarchy-shell octo volumeUp           # or volumeDown: 5% a press
+omarchy-shell octo setVolume 40       # 0-100
+omarchy-shell octo status             # what plays, as JSON
+```
 
 ## How it works
 
@@ -118,13 +153,6 @@ omarchy plugin validate .
 python3 backend/octo.py search '{"q": "love"}'          # any helper command, from a terminal
 ```
 
-## Remove
-
-```bash
-omarchy plugin remove lexcode.octo
-rm -rf ~/.config/omarchy-octo ~/.cache/omarchy-octo     # settings (your login) and covers
-```
-
 ## License
 
-MIT
+MIT, except the octopus in `components/OctoLogo.qml`: Octo's logo, from [Octo Player](https://github.com/winters27/octo-player) (GPL-3.0).
