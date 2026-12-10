@@ -16,7 +16,13 @@ function isMpvIdentity(identity, desktopEntry) {
 var GLYPHS = {
   song: "\u{F0387}", album: "\u{F0025}", artist: "\u{F0803}", playlist: "\u{F0CB8}",
   station: "\u{F043B}", chart: "\u{F012A}", genre: "\u{F04FC}", download: "\u{F0B8F}",
-  radio: "\u{F0439}", action: "\u{F049F}"
+  radio: "\u{F0439}", action: "\u{F049F}", podcast: "\u{F0994}", episode: "\u{F036C}"
+}
+
+// A podcast episode: the widget's own, played from its feed's host. Never
+// starred, scrobbled, kept or saved to Octo's queue.
+function isEpisode(item) {
+  return !!item && item.type === "episode"
 }
 
 // Octo Player, Octo's own desktop app, as it shows itself over MPRIS
@@ -130,8 +136,10 @@ function withKey(map, key) {
 
 // The songs of the row's section and where the row is in them: what plays
 // when a song is chosen in a list (the album from that song on, and so on).
+// An episode plays on its own: the show's older ones are not what comes next.
 function songsAround(rows, index) {
   var row = rows && rows[index]
+  if (row && isEpisode(row.item)) return { songs: [row.item], index: 0 }
   if (!row || !row.item || row.item.type !== "song") return { songs: [], index: -1 }
   var songs = []
   var at = -1
@@ -208,11 +216,47 @@ function downloadsBusy(list) {
   return false
 }
 
-// The ids sent with savePlayQueue.
+// The ids sent to Octo (savePlayQueue, a station's next songs): songs only.
 function queueIds(queue) {
   var ids = []
-  for (var i = 0; i < (queue || []).length; i++) if (queue[i] && queue[i].id) ids.push(queue[i].id)
+  for (var i = 0; i < (queue || []).length; i++) if (queue[i] && queue[i].id && !isEpisode(queue[i])) ids.push(queue[i].id)
   return ids
+}
+
+// What is saved to Octo as the queue: its songs, and where the one playing
+// is among them; null while an episode plays, or with no songs at all.
+function serverQueue(queue, index) {
+  var q = queue || []
+  if (index < 0 || index >= q.length || isEpisode(q[index])) return null
+  var at = queueIds(q.slice(0, index)).length
+  var ids = queueIds(q)
+  return ids.length > 0 ? { ids: ids, index: at } : null
+}
+
+// Where an episode stands: the item's word, unless one saved since says
+// otherwise. { position, played }
+function episodeState(item, saved) {
+  var s = saved || item || {}
+  return { position: Math.max(0, Number(s.position) || 0), played: s.played === true }
+}
+
+// Where an episode starts: where it was left, unless it was played (then
+// from the start) or barely begun.
+function resumeAt(state, duration) {
+  var p = state && !state.played ? Number(state.position) || 0 : 0
+  if (p < 5) return 0
+  if (duration > 0 && p > duration - 5) return 0
+  return p
+}
+
+// What the podcast field holds: a feed address, an OPML file to import, or
+// words to search for.
+function podcastInput(text) {
+  var s = String(text || "").trim()
+  if (!s) return { kind: "", value: "" }
+  if (/^https?:\/\/\S+$/i.test(s)) return { kind: "url", value: s }
+  if (/^(\/|~\/)\S.*\.(opml|xml)$/i.test(s)) return { kind: "opml", value: s }
+  return { kind: "search", value: s }
 }
 
 function removeAt(list, index) {
@@ -238,7 +282,7 @@ function plain(value) {
 
 // The key a typed character runs in the panel, or "" for none.
 var KEYS = {
-  "1": "tab:now", "2": "tab:search", "3": "tab:library", "4": "tab:home", "5": "tab:explore",
+  "1": "tab:now", "2": "tab:search", "3": "tab:library", "4": "tab:home", "5": "tab:explore", "6": "tab:podcasts",
   "/": "search", "j": "down", "k": "up", "g": "top", "G": "bottom",
   "n": "playNext", "a": "addToQueue", "L": "like", "A": "artist", "o": "album",
   "m": "menu", ".": "menu", "s": "shuffle", "r": "repeat", "x": "remove", "R": "radio",
@@ -251,7 +295,8 @@ function keyAction(text) {
 }
 
 if (typeof module !== "undefined") module.exports = {
-  GLYPHS: GLYPHS,
+  GLYPHS: GLYPHS, isEpisode: isEpisode, serverQueue: serverQueue, episodeState: episodeState, resumeAt: resumeAt,
+  podcastInput: podcastInput,
   isMpvIdentity: isMpvIdentity, isOctoApp: isOctoApp, fold: fold, matchSong: matchSong, indexOfId: indexOfId, pickSource: pickSource,
   formatTime: formatTime, clamp: clamp, lyricIndex: lyricIndex, sectionRows: sectionRows,
   withKey: withKey, songsAround: songsAround,

@@ -5,7 +5,8 @@ import qs.Ui
 import "../OctoModel.js" as Model
 
 // The menu of a row (m, ., or right click): what can be done with a song,
-// album, artist, playlist, station or chart. It covers the list it was opened over;
+// album, artist, playlist, station, chart, podcast or episode. An episode has
+// no like, radio or keep: those are Octo's, and episodes never go to Octo. It covers the list it was opened over;
 // Esc closes it.
 Rectangle {
   id: root
@@ -13,7 +14,7 @@ Rectangle {
   property var octo: null
   property var tr: null
   property color foreground: Commons.Color.foreground
-  property var request: null        // { item, queueIndex?, now?, page? }
+  property var request: null        // { item, queueIndex?, now?, page?, onShow? }
   property bool open: false
 
   readonly property alias results: list
@@ -54,6 +55,24 @@ Rectangle {
     var a = []
     var type = it.type
     if (type === "download") return a
+    if (type === "podcast") {
+      octo.podcastRevision
+      if (!(request && request.page)) a.push(action("open", "\u{F0142}"))
+      a.push(octo.isSubscribed(it) ? action("unsubscribe", "\u{F0156}") : action("subscribe", "\u{F0415}"))
+      a.push(action("refresh", "\u{F0450}"))
+      return a
+    }
+    if (type === "episode") {
+      octo.episodeRevision
+      a.push(action("play", "\u{F040A}"))
+      a.push(action("playNext", "\u{F0412}"))
+      a.push(action("addToQueue", "\u{F0411}"))
+      a.push(octo.episodeState(it).played ? action("markUnplayed", "\u{F05E1}") : action("markPlayed", "\u{F05E0}"))
+      if (it.feed && !(request && request.onShow)) a.push(action("goShow", "\u{F0994}"))
+      if (request && request.queueIndex >= 0 && octo.source === "local" && request.queueIndex !== octo.index)
+        a.push(action("remove", "\u{F0156}"))
+      return a
+    }
     var collection = type !== "song"
     a.push(action("play", "\u{F040A}"))
     if (collection) a.push(action("shuffle", "\u{F049F}"))

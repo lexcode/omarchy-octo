@@ -14,11 +14,12 @@ import "OctoModel.js" as Model
 // (your library first, then what Octo finds online), Library (playlists,
 // liked songs, albums, artists, recently played, downloads), Home (Made for
 // you, stations, popular right now, recently played, added and most played)
-// and Explore (charts, Octo's lists, albums to explore, genres). Albums,
-// artists, playlists, stations, charts and genres open as pages on a stack
-// over the tabs.
+// Explore (charts, Octo's lists, albums to explore, genres) and Podcasts
+// (new episodes and shows, fetched from their feeds by the helper). Albums,
+// artists, playlists, stations, charts, genres and podcasts open as pages on
+// a stack over the tabs.
 //
-// Keys: 1-5 tabs · / search · j / k / ↑ / ↓ move · g / G first / last ·
+// Keys: 1-6 tabs · / search (on Podcasts: its field) · j / k / ↑ / ↓ move · g / G first / last ·
 // Enter play or open · Space play/pause · h / l seek 10 s on Now, switch
 // list in Library · n play next · a add to queue · L like (keep a song found
 // online) · R radio from the
@@ -45,7 +46,8 @@ Panel {
     { key: "search", icon: "\u{F0349}" },
     { key: "library", icon: "\u{F0333}" },
     { key: "home", icon: "\u{F02DC}" },
-    { key: "explore", icon: "\u{F018B}" }
+    { key: "explore", icon: "\u{F018B}" },
+    { key: "podcasts", icon: "\u{F0994}" }
   ]
 
   property string tab: "now"
@@ -92,7 +94,8 @@ Panel {
     if (itemMenu.open) return itemMenu
     if (needsSetup) return null
     if (page) return pageView
-    return { now: nowView, search: searchView, library: libraryView, home: homeView, explore: exploreView }[tab] || null
+    return { now: nowView, search: searchView, library: libraryView, home: homeView, explore: exploreView,
+             podcasts: podcastsView }[tab] || null
   }
 
   function activeList() {
@@ -119,7 +122,7 @@ Panel {
   function activateRow(view, row, index) {
     if (!row || !row.item || !octo) return
     var it = row.item
-    if (it.type === "song") {
+    if (it.type === "song" || it.type === "episode") {
       var around = Model.songsAround(view.results.rows, index)
       octo.playSongs(around.songs.length > 0 ? around.songs : [it], Math.max(0, around.index))
       return
@@ -140,6 +143,8 @@ Panel {
   function openMenu(request) {
     if (!request || !request.item || !octo) return
     if (request.item.type === "action" || request.item.type === "download") return
+    // On a show's own page, its episodes need no "Go to show".
+    request.onShow = !!page && page.type === "podcast" && page.feed === request.item.feed
     itemMenu.show(request)
   }
 
@@ -155,7 +160,20 @@ Panel {
     else if (action === "goArtist") push({ type: "artist", id: it.artistId, title: it.artist })
     else if (action === "open") push(it)
     else if (action === "remove") octo.removeFromQueue(req.queueIndex)
+    else if (action === "markPlayed" || action === "markUnplayed") octo.markEpisode(it, action === "markPlayed")
+    else if (action === "goShow") push(showOf(it))
+    else if (action === "subscribe") octo.subscribePodcast(it.feed, null)
+    else if (action === "unsubscribe") octo.unsubscribePodcast(it)
+    else if (action === "refresh") {
+      if (page && page.type === "podcast" && page.feed === it.feed) pageView.load(true)
+      else octo.refreshPodcast(it, null)
+    }
     keyCatcher.forceActiveFocus()
+  }
+
+  // The page of the show an episode is from.
+  function showOf(episode) {
+    return { type: "podcast", id: episode.showId, feed: episode.feed, title: episode.show, cover: episode.cover }
   }
 
   function moveCursor(dy) {
@@ -184,7 +202,11 @@ Panel {
   function runKey(action) {
     if (!octo || action === "") return
     if (action.indexOf("tab:") === 0) { setTab(action.slice(4)); return }
-    if (action === "search") { setTab("search"); return }
+    if (action === "search") {
+      if (tab === "podcasts" && !page) podcastsView.focusField()
+      else setTab("search")
+      return
+    }
     var list = activeList()
     if (action === "top") { if (list) list.toTop(); return }
     if (action === "bottom") { if (list) list.toBottom(); return }
@@ -223,6 +245,7 @@ Panel {
     else if (action === "radio") octo.startRadio(it)
     else if (action === "artist" && it.artistId) push({ type: "artist", id: it.artistId, title: it.artist })
     else if (action === "artist" && it.type === "artist") push(it)
+    else if (action === "artist" && Model.isEpisode(it) && it.feed) push(showOf(it))
     else if (action === "album" && it.albumId) push({ type: "album", id: it.albumId, title: it.album, cover: it.cover })
     else if (action === "menu") {
       var qc = nowQueueCursor()
@@ -247,7 +270,11 @@ Panel {
   }
 
   function errorText(code) {
-    if (String(code).indexOf("notice.") === 0) return strings.t(code)
+    // A notice may carry one value: "notice.key|value".
+    if (String(code).indexOf("notice.") === 0) {
+      var parts = String(code).split("|")
+      return parts.length > 1 ? strings.t(parts[0]).arg(parts.slice(1).join("|")) : strings.t(code)
+    }
     var key = "error." + String(code || "").replace(/ /g, "_")
     var s = strings.t(key)
     return s === key ? strings.t("error.generic").arg(String(code || "")) : s
@@ -275,7 +302,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: searchView.inputFocused || libraryView.inputFocused || setupView.inputFocused
+      blocked: searchView.inputFocused || libraryView.inputFocused || setupView.inputFocused || podcastsView.inputFocused
 
       onCloseRequested: root.handleEscape()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -485,6 +512,19 @@ Panel {
             caps: ({ charts: 6, lists: 6, random: 5, genres: 12 })
             onActivated: function(row, i) { root.activateRow(exploreView, row, i) }
             onMenuRequested: function(row, i) { root.openMenu({ item: row.item }) }
+          }
+
+          PodcastsView {
+            id: podcastsView
+            anchors.fill: parent
+            visible: root.tab === "podcasts" && !root.page
+            active: root.opened && visible
+            octo: root.octo
+            tr: strings
+            foreground: root.fg
+            onActivated: function(row, i) { root.activateRow(podcastsView, row, i) }
+            onMenuRequested: function(row, i) { root.openMenu({ item: row.item }) }
+            onLeftField: keyCatcher.forceActiveFocus()
           }
 
           PageView {

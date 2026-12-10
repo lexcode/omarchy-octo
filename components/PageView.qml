@@ -4,8 +4,8 @@ import qs.Commons as Commons
 import qs.Ui
 import "../OctoModel.js" as Model
 
-// A page pushed over the tabs: an album, artist, playlist, station, chart or
-// genre. A header with the cover and Play / Shuffle (and Like, or Keep for an
+// A page pushed over the tabs: an album, artist, playlist, station, chart,
+// genre or podcast (its episodes, newest first, and Subscribe). A header with the cover and Play / Shuffle (and Like, or Keep for an
 // album found online), then the songs; an artist's page has its top songs
 // (with the ones Octo found online) and albums, a genre's its albums and
 // songs.
@@ -34,10 +34,11 @@ Item {
   // `page` has caught up.
   function commandFor(p) {
     return p ? ({ album: "album", artist: "artist", playlist: "playlist", station: "station", chart: "chart",
-                  genre: "genre" })[p.type] || "" : ""
+                  genre: "genre", podcast: "podcast" })[p.type] || "" : ""
   }
 
-  function load() {
+  // `refresh` fetches a podcast's feed again rather than the hour-old copy.
+  function load(refresh) {
     var command = commandFor(page)
     if (!page || !octo || !command) return
     var mine = ++seq
@@ -47,7 +48,8 @@ Item {
     expanded = ({})
     list.loading = true
     list.errorText = ""
-    octo.request(command, { id: page.id }, function(ok, r, err) {
+    var args = page.type === "podcast" ? { feed: page.feed, refresh: refresh === true } : { id: page.id }
+    octo.request(command, args, function(ok, r, err) {
       if (mine !== root.seq) return
       list.loading = false
       if (!ok) { list.errorText = err; return }
@@ -69,6 +71,7 @@ Item {
 
   readonly property bool isArtist: !!page && page.type === "artist"
   readonly property bool isAlbum: !!page && page.type === "album"
+  readonly property bool isPodcast: !!page && page.type === "podcast"
 
   readonly property var rows: {
     if (isArtist) return Model.sectionRows([
@@ -86,6 +89,12 @@ Item {
     var h = head
     if (!h) return ""
     var parts = []
+    if (h.type === "podcast") {
+      if (h.author) parts.push(h.author)
+      if (songs.length > 0 && tr) parts.push(tr.tn("count.episodes", songs.length).arg(Commons.I18n.formatNumber(songs.length)))
+      if (h.error) parts.push(t("podcast.broken"))
+      return parts.join(" · ")
+    }
     if (h.type === "album") {
       if (h.artist) parts.push(h.artist)
       if (h.year > 0) parts.push(String(h.year))
@@ -105,6 +114,14 @@ Item {
   // helper; everything else plays the songs on the page.
   function playAll(shuffle) {
     if (isArtist) { octo.playItem(page, { shuffle: shuffle }); return }
+    // A podcast plays its newest episode not played yet, on its own.
+    if (isPodcast) {
+      for (var i = 0; i < songs.length; i++) {
+        if (!octo.episodeState(songs[i]).played) { octo.playSongs([songs[i]], 0); return }
+      }
+      if (songs.length > 0) octo.playSongs([songs[0]], 0)
+      return
+    }
     // A station keeps going after the songs on its page.
     var station = page.type === "station" && !shuffle ? page.id : ""
     if (songs.length > 0) octo.playSongs(songs, 0, { shuffle: shuffle, station: station })
@@ -172,10 +189,21 @@ Item {
           onClicked: root.playAll(false)
         }
         Button {
+          visible: !root.isPodcast
           iconText: "\u{F049F}"
           tooltipText: root.t("action.shuffle")
           foreground: root.foreground
           onClicked: root.playAll(true)
+        }
+        Button {
+          visible: root.isPodcast
+          readonly property bool subscribed: !!root.octo && (root.octo.podcastRevision, root.octo.isSubscribed(root.head))
+          iconText: subscribed ? "\u{F0E1E}" : "\u{F0415}"
+          text: root.t(subscribed ? "podcast.subscribed" : "podcast.subscribe")
+          tooltipText: subscribed ? root.t("menu.unsubscribe") : ""
+          foreground: root.foreground
+          fontSize: Style.font.bodySmall
+          onClicked: subscribed ? root.octo.unsubscribePodcast(root.head) : root.octo.subscribePodcast(root.head.feed, null)
         }
         Button {
           visible: root.isAlbum || root.isArtist
@@ -196,9 +224,27 @@ Item {
     }
   }
 
+  // A show says what it is about, in a few lines.
+  Text {
+    id: about
+    anchors.top: header.bottom
+    anchors.topMargin: visible ? Style.space(10) : 0
+    width: parent.width
+    height: visible ? implicitHeight : 0
+    visible: root.isPodcast && !!root.head && !!root.head.description
+    textFormat: Text.PlainText
+    text: visible ? String(root.head.description) : ""
+    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.62)
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.Wrap
+    maximumLineCount: 3
+    elide: Text.ElideRight
+  }
+
   ResultList {
     id: list
-    anchors.top: header.bottom
+    anchors.top: about.bottom
     anchors.topMargin: Style.space(12)
     anchors.bottom: parent.bottom
     width: parent.width
@@ -207,6 +253,7 @@ Item {
     foreground: root.foreground
     rows: root.rows
     numbered: root.isAlbum
+    hideShow: root.isPodcast
     emptyText: root.t("state.empty")
     onActivated: function(row, i) {
       if (row.kind === "more") { root.expanded = Model.withKey(root.expanded, row.key); return }

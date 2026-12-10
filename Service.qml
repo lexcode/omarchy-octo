@@ -182,7 +182,7 @@ Item {
   }
 
   function toggleStar(item) {
-    if (!item || !item.id) return
+    if (!item || !item.id || Model.isEpisode(item)) return
     var on = !isStarred(item)
     var kind = item.type === "album" || item.type === "artist" ? item.type : "song"
     starOverrides[item.id] = on
@@ -224,6 +224,7 @@ Item {
   }
 
   readonly property int reqPosition: 100
+  readonly property int reqLoaded: 101
 
   function onMpvConnected() {
     send(["observe_property", 1, "pause"])
@@ -262,7 +263,13 @@ Item {
     if (!msg || typeof msg !== "object") return
     if (msg.request_id === root.reqPosition) {
       if (typeof msg.data === "number" && isFinite(msg.data)) root.localPosition = msg.data
+      root.noteEpisodePosition(root.saveAfterPosition || root.episodeSaveNext)
+      root.episodeSaveNext = false
       if (root.saveAfterPosition) { root.saveAfterPosition = false; root.saveServer() }
+      return
+    }
+    if (msg.request_id === root.reqLoaded) {
+      if (typeof msg.data === "number") root.resumeEpisode(root.localQueue[msg.data])
       return
     }
     if (msg.event === "property-change") {
@@ -278,19 +285,27 @@ Item {
         send(["seek", root.pendingSeek, "absolute"])
         root.localPosition = root.pendingSeek
         root.pendingSeek = 0
+      } else {
+        // Asked, not taken from the last playlist-pos: which file loaded is
+        // what decides whether an episode picks up where it was left.
+        send(["get_property", "playlist-pos"], root.reqLoaded)
       }
     } else if (msg.event === "end-file" && msg.reason === "eof" && root.localCurrent) {
-      root.scrobble(root.localCurrent.id, true)
+      if (Model.isEpisode(root.localCurrent)) root.markEpisode(root.localCurrent, true)
+      else root.scrobble(root.localCurrent.id, true)
     }
   }
 
   function setLocalIndex(i) {
     if (i === root.localIndex) return
+    // Where the episode left was: the last position known, before it resets.
+    var left = root.localCurrent
+    if (Model.isEpisode(left) && root.localPosition > 0) root.saveEpisode(left, root.localPosition, root.localDuration)
     root.localIndex = i
     root.localPosition = 0
     var track = root.localCurrent
     if (!track) return
-    root.scrobble(track.id, false)
+    if (!Model.isEpisode(track)) root.scrobble(track.id, false)
     root.saveServerSoon()
     if (Model.needsMore(root.localQueue.length, i, root.localStation)) root.moreFromStation()
   }
@@ -319,6 +334,109 @@ Item {
     request("scrobble", { id: id, played: played }, null)
   }
 
+  // ---- podcasts ------------------------------------------------------------------
+  // Subscriptions are the helper's (a list of feeds beside the config). A
+  // change made here wins until the lists load again, as with likes.
+
+  signal podcastsChanged()
+  property var subscribedOverrides: ({})
+  property int podcastRevision: 0
+
+  function isSubscribed(item) {
+    if (!item || !item.feed) return false
+    var o = subscribedOverrides[item.feed]
+    return o !== undefined ? o : item.subscribed === true
+  }
+
+  function setSubscribed(feed, on) {
+    subscribedOverrides[feed] = on
+    podcastRevision++
+    podcastsChanged()
+  }
+
+  // done(ok, show)
+  function subscribePodcast(url, done) {
+    request("subscribe", { url: url }, function(ok, r, err) {
+      if (!ok) { root.say(err); if (done) done(false, null); return }
+      root.setSubscribed(r.item.feed, true)
+      root.say("notice.subscribed")
+      if (done) done(true, r.item)
+    })
+  }
+
+  function unsubscribePodcast(item) {
+    request("unsubscribe", { feed: item.feed }, function(ok, r, err) {
+      if (!ok) { root.say(err); return }
+      root.setSubscribed(item.feed, false)
+      root.say("notice.unsubscribed")
+    })
+  }
+
+  function refreshPodcast(item, done) {
+    request("podcast", { feed: item.feed, refresh: true }, function(ok, r, err) {
+      if (!ok) root.say(err)
+      else root.podcastsChanged()
+      if (done) done(ok, r)
+    })
+  }
+
+  // ---- podcast episodes --------------------------------------------------------
+  // Where the listener is in each episode is kept by the helper, on this
+  // computer only. Lists carry it as they load; what is saved since wins
+  // until they load again. Saved every 15 s of play (as often as the
+  // position is known: each second with the panel open, else every 45 s),
+  // on pause, on skip and on stop.
+
+  property var episodeSaved: ({})    // id -> { position, played }
+  property int episodeRevision: 0
+  property string episodeSavedFor: ""
+  property real episodeSavedAt: -1
+  property bool episodeSaveNext: false
+
+  function episodeState(item) {
+    return Model.episodeState(item, item ? episodeSaved[item.id] : null)
+  }
+
+  function rememberEpisode(id, r) {
+    episodeSaved[id] = { position: Number(r.position) || 0, played: r.played === true }
+    episodeRevision++
+  }
+
+  function saveEpisode(item, position, duration) {
+    if (!Model.isEpisode(item)) return
+    var id = item.id
+    episodeSavedFor = id
+    episodeSavedAt = position
+    request("episodeprogress", { id: id, position: position, duration: Math.round(duration > 0 ? duration : item.duration || 0) },
+      function(ok, r) { if (ok) root.rememberEpisode(id, r) })
+  }
+
+  function markEpisode(item, played) {
+    if (!Model.isEpisode(item)) return
+    var id = item.id
+    request("episodeprogress", { id: id, played: played }, function(ok, r, err) {
+      if (ok) root.rememberEpisode(id, r)
+      else root.say(err)
+    })
+  }
+
+  function noteEpisodePosition(force) {
+    var item = localCurrent
+    if (!Model.isEpisode(item) || localPosition <= 0) return
+    if (!force && item.id === episodeSavedFor && Math.abs(localPosition - episodeSavedAt) < 15) return
+    saveEpisode(item, localPosition, localDuration)
+  }
+
+  function resumeEpisode(item) {
+    if (!Model.isEpisode(item)) return
+    var at = Model.resumeAt(episodeState(item), localDuration > 0 ? localDuration : item.duration)
+    episodeSavedFor = item.id
+    episodeSavedAt = at
+    if (at <= 0) return
+    send(["seek", at, "absolute"])
+    localPosition = at
+  }
+
   Socket {
     id: mpv
     path: root.socketPath
@@ -345,6 +463,8 @@ Item {
     if (!songs || songs.length === 0) return
     opts = opts || {}
     root.lastError = ""
+    // An episode replaced by something else is left where it was.
+    root.noteEpisodePosition(true)
     root.starting = true
     root.lastActive = "local"
     root.pauseApp()
@@ -364,7 +484,7 @@ Item {
   // and plays them.
   function playItem(item, opts) {
     if (!item) return
-    if (item.type === "song") { playSongs([item], 0, opts); return }
+    if (item.type === "song" || Model.isEpisode(item)) { playSongs([item], 0, opts); return }
     loadSongs(item, function(list) {
       if (list.length === 0) { root.say("notice.nothingToPlay"); return }
       var o = {}
@@ -413,7 +533,7 @@ Item {
           root.saveServerSoon()
         })
     }
-    if (item.type === "song") add([item])
+    if (item.type === "song" || Model.isEpisode(item)) add([item])
     else loadSongs(item, add)
   }
 
@@ -655,7 +775,11 @@ Item {
     if (localQueue.length === 0) return
     // Taken now: by the answer, mpv may be gone and these reset.
     var queue = localQueue, index = Math.max(0, localIndex), position = localPosition
-    request("savequeue", { ids: Model.queueIds(queue), index: index, position: position },
+    // Octo hears of songs only: while an episode plays, its saved queue stays
+    // what it was.
+    var saved = Model.serverQueue(queue, index)
+    if (!saved) return
+    request("savequeue", { ids: saved.ids, index: saved.index, position: position },
       function(ok) {
         if (ok) root.server = { queue: queue, index: index, position: position,
                                 changed: new Date().toISOString(), changedBy: Model.CLIENT }
@@ -818,6 +942,7 @@ Item {
   function stop() {
     if (source === "local") {
       // mpv answers before it quits; onMpvGone then saves where it stopped.
+      episodeSaveNext = true
       send(["get_property", "time-pos"], root.reqPosition)
       send(["quit"])
     }
@@ -859,7 +984,8 @@ Item {
 
   // cb(ok, result, error). `extra.refresh` turns the clip down for the next.
   function video(track, duration, extra, cb) {
-    if (!videosEnabled || !track || !track.title) {
+    // Never for an episode: its title would be looked up on YouTube.
+    if (!videosEnabled || !track || !track.title || Model.isEpisode(track)) {
       if (cb) cb(false, {}, "videos off")
       return
     }
@@ -917,7 +1043,7 @@ Item {
 
   function prefetchVideos() {
     var c = current
-    if (!videosEnabled || !configured || !playing || !c || !c.title) return
+    if (!videosEnabled || !configured || !playing || !c || !c.title || Model.isEpisode(c)) return
     var len = Math.round(duration > 0 ? duration : c.duration || 0)
     if (len <= 0) return
     var key = String(c.artist || "") + "\u001f" + String(c.title || "")
@@ -926,7 +1052,7 @@ Item {
     video(c, len, null, null)
     var q = queue
     var nx = index >= 0 && index + 1 < q.length ? q[index + 1] : null
-    if (nx && nx.title && nx.duration > 0) video(nx, nx.duration, null, null)
+    if (nx && nx.title && nx.duration > 0 && !Model.isEpisode(nx)) video(nx, nx.duration, null, null)
   }
 
   onPlayingChanged: Qt.callLater(prefetchVideos)

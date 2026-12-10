@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- Podcasts, a new tab (`6`). Navidrome doesn't implement Subsonic's podcast requests, so the widget reads each show's RSS or Atom feed itself and plays the episodes in its own player, songs and episodes mixed in one queue. Episodes never go to Octo: no likes, scrobbles, keeps or saved queue.
+- Subscribe by pasting a feed address (checked to be a podcast first), by importing an OPML file, or by searching Apple's podcast directory by name. Export your podcasts to `~/podcasts.opml`.
+- New episodes across your shows, and a page for each show: its description, and its episodes newest first with date, length, and played or time left.
+- Episodes pick up where you left off, after a restart too, and count as played past 95%. Mark one played or not played from its menu. Kept on this computer only.
+- Feeds are kept an hour (Refresh all, or a show's menu, reads them again). A feed that can't be read is marked and keeps what was read before; the rest of the list is unaffected.
+- Now shows an episode's show (it opens the show) and artwork, with no like, music video or lyrics.
+
 ## 1.3.0
 
 - Music videos on Now: the song's official video from YouTube plays above it, muted, in step with the music. Found on YouTube Music (its official-video mark, the title, the artist's own channel, views), never an art track, live take, cover or lyric video, and checked to be a moving picture. A video that is another edit than the album's (a longer intro) is lined up with the song by comparing the two recordings. Downloaded with `yt-dlp` and kept in `~/.cache/omarchy-octo/`, the 60 played most recently; the README says what stays on disk. A song by several artists finds its video on any one of their channels ("Joseph" by Falling In Reverse, Corey Taylor & Serj Tankian is posted under Serj Tankian).

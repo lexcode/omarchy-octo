@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../OctoModel.js" as Model
 
 // Now's music video: the song's official clip above the player (VideoClip
 // finds it and keeps it in step), its controls on hover (VideoTools), and a
@@ -19,8 +20,9 @@ Item {
   property real maxVideoHeight: width * 9 / 16
 
   readonly property var track: octo ? octo.current : null
-  // Off in the settings, or hidden for now from Now's button.
-  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden
+  // Off in the settings, or hidden for now from Now's button. A podcast
+  // episode has none.
+  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && !Model.isEpisode(track)
   readonly property bool pinned: !!octo && octo.videoPinned
   readonly property alias clip: vclip
 
