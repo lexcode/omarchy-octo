@@ -104,11 +104,19 @@ Songs and albums found online carry a globe; one you kept shows a check until it
 
 With the Now tab open, the widget looks for the song's own video on YouTube Music and plays it above the song, muted, while the sound keeps coming from your server.
 
-- **The official one.** A video counts when YouTube Music marks it as an official music video, or its title says so ("Official Video", "Clipe Oficial"), from the artist's own channel and with the most views. Art tracks, a still cover over the song, are left out, as are live takes, covers, lyric videos and remixes. Every download is checked to be a moving picture; a still cover is dropped for the next best.
+- **The official one.** A video counts when YouTube Music marks it as an official music video, or its title says so ("Official Video", "Clipe Oficial"), from the artist's own channel (for a song by several artists, any one of theirs) and with the most views. Art tracks, a still cover over the song, are left out, as are live takes, covers, lyric videos and remixes. Every download is checked to be a moving picture; a still cover is dropped for the next best.
 - **In step.** An official video is often another edit than the album's (a longer intro), so when the lengths differ the widget compares how the two recordings get louder and quieter and plays the video that many seconds ahead. It shows under the video ("lined up by 20.6 s"), or that it may be out of sync. Pause, seek and skip, and the video follows.
 - **No video, nothing shown.** A song without an official video shows a line saying so, and the queue keeps the room.
 
-What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; the match, how far it is lined up, and the last 60 videos (480p, no sound, about 10 MB each) are kept in `~/.cache/omarchy-octo/`.
+What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk.
+
+### What stays on disk
+
+- **Videos**, in `~/.cache/omarchy-octo/videos/`, one `.mp4` a song (480p, no sound, about 10 MB). The 60 played most recently are kept, about 600 MB at most: each time one plays it counts as new again, and when a song is looked up for the first time the rest are deleted. There is no time limit; a video you play often stays.
+- **Dropped at once**: a download that turns out to be a still cover, and the sound fetched to line a video up, which only lives in a temporary folder.
+- **Matches**, in `~/.cache/omarchy-octo/videos.json`: for each song, which video it is (or that it has none) and how far it is lined up, a few hundred bytes each, never trimmed. A song whose video was deleted downloads it again without searching.
+
+To clear it all, delete `~/.cache/omarchy-octo/videos/` and `videos.json`. Deleting just a song's entry from `videos.json` makes it search again.
 
 ## Keybindings and scripts
 

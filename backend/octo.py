@@ -991,6 +991,16 @@ def ytm_search(query):
     return found[:25]
 
 
+def artist_names(artist):
+    """The credit whole and each artist in it: a joint song's video is on one
+    of their channels ("A, B & C" is posted by C)."""
+    whole = " ".join(norm_words(artist))
+    parts = re.split(r",|&|;|/|\s+(?:feat\.?|ft\.?|featuring|with|x)\s+",
+                     str(artist or ""), flags=re.I)
+    names = [whole] + [" ".join(norm_words(p)) for p in parts]
+    return [n for i, n in enumerate(names) if n and n not in names[:i]]
+
+
 def contains_run(words, run):
     n = len(run)
     return any(words[i:i + n] == run for i in range(len(words) - n + 1))
@@ -1009,11 +1019,12 @@ def score_clip(c, artist, title, duration):
         return None
     if any(b in low and b not in str(title).lower() for b in VIDEO_BAD):
         return None
-    artist_name = " ".join(awords)
     channel = " ".join(all_words(c["artist"]))
-    own = bool(awords) and (channel == artist_name or channel.replace(" ", "") ==
-                            artist_name.replace(" ", "") + "vevo")
-    if awords and not own and not contains_run(cwords, awords) and artist_name not in channel:
+    names = artist_names(artist)
+    own = any(channel == n or channel.replace(" ", "") == n.replace(" ", "") + "vevo"
+              for n in names)
+    if names and not own and not any(contains_run(cwords, n.split()) or n in channel
+                                     for n in names):
         return None                                    # neither by nor naming the artist
     if duration > 0 and c["duration"]:
         diff = c["duration"] - duration

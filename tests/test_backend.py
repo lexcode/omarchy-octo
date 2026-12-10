@@ -274,6 +274,12 @@ class Video(unittest.TestCase):
         self.assertIsNotNone(octo.score_clip(clip("Its Goin Down (Official Video)", artist="Linkin Park"),
                                              "Linkin Park", "Its Goin Down (Feat Mike Shinoda)", 249))
 
+    def test_a_joint_songs_video_on_one_of_its_artists_channels_counts(self):
+        # "Joseph" is posted under Serj Tankian, the last of three credited.
+        self.assertIsNotNone(octo.score_clip(
+            clip("Joseph", artist="Serj Tankian", kind="MUSIC_VIDEO_TYPE_OMV", duration=258),
+            "Falling In Reverse, Corey Taylor & Serj Tankian", "Joseph", 258))
+
     def test_youtube_music_search_is_read(self):
         def item(vid, kind, title, meta):
             return {"musicResponsiveListItemRenderer": {
