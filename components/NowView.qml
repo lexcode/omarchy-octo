@@ -35,6 +35,9 @@ Item {
 
   function cyclePane() { pane = pane === "queue" ? "lyrics" : "queue" }
 
+  function toggleVideo() { if (octo && octo.videosEnabled) octo.videoHidden = !octo.videoHidden }
+  function nudgeVideo(direction) { video.nudge(direction * video.clip.nudgeStep) }
+
   // ---- queue ------------------------------------------------------------------
 
   readonly property var rows: octo ? Model.itemRows(octo.queue) : []
@@ -369,14 +372,28 @@ Item {
         }
       }
 
-      Button {
+      Row {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        iconText: "\u{F01D9}"
-        tooltipText: root.t("action.more") + " (m)"
-        foreground: root.foreground
-        visible: !!root.track && !!root.track.id
-        onClicked: root.menuRequested({ kind: "item", item: root.track, now: true }, -1)
+        spacing: Style.space(2)
+
+        // The video, hidden for now or shown again. Not a setting: turning
+        // videos off for good is in the widget's settings.
+        Button {
+          iconText: root.octo && root.octo.videoHidden ? "\u{F0568}" : "\u{F0567}"
+          active: !!root.octo && !root.octo.videoHidden
+          tooltipText: root.t(root.octo && root.octo.videoHidden ? "video.show" : "video.hide") + " (v)"
+          foreground: root.foreground
+          visible: !!root.octo && root.octo.videosEnabled
+          onClicked: root.toggleVideo()
+        }
+        Button {
+          iconText: "\u{F01D9}"
+          tooltipText: root.t("action.more") + " (m)"
+          foreground: root.foreground
+          visible: !!root.track && !!root.track.id
+          onClicked: root.menuRequested({ kind: "item", item: root.track, now: true }, -1)
+        }
       }
     }
 

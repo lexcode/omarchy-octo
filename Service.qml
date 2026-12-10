@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
+import Quickshell.Hyprland
 import "OctoModel.js" as Model
 
 // One Octo player for the whole shell. The bar widget exists once per monitor,
@@ -761,6 +762,7 @@ Item {
   property string coverFor: ""
 
   onCurrentChanged: {
+    Qt.callLater(prefetchVideos)
     var c = current
     var id = c && c.cover ? c.cover : ""
     if (id === coverFor && coverUrl !== "") return
@@ -834,9 +836,107 @@ Item {
   readonly property real shownVolume: source === "app" && appPlayer && appPlayer.volumeSupported
     ? appPlayer.volume * 100 : volume
 
+  // ---- music videos -------------------------------------------------------------
+  // The settings come from the bar widget's entry in shell.json; BarWidget
+  // hands them over (applySettings), since a service is given none. With
+  // videos off nothing is looked up or downloaded. `videoHidden` is Now's
+  // button (or `v`): the video steps aside for now, but songs are still
+  // fetched ahead, so showing it again is instant.
+
+  property bool videosEnabled: true
+  property int videoHeight: 480
+  property int videoKeep: 60
+  property bool videoHidden: false
+
+  function applySettings(s) {
+    s = s || {}
+    videosEnabled = s.videos !== false
+    var h = parseInt(s.videoHeight, 10)
+    videoHeight = h > 0 ? Model.clamp(h, 144, 2160) : 480
+    var k = parseInt(s.videoKeep, 10)
+    videoKeep = k > 0 ? Model.clamp(k, 5, 1000) : 60
+  }
+
+  // cb(ok, result, error). `extra.refresh` turns the clip down for the next.
+  function video(track, duration, extra, cb) {
+    if (!videosEnabled || !track || !track.title) {
+      if (cb) cb(false, {}, "videos off")
+      return
+    }
+    var args = { artist: track.artist || "", title: track.title || "", id: track.id || "",
+                 duration: Math.round(duration), height: videoHeight, keep: videoKeep }
+    if (extra && extra.refresh) args.refresh = true
+    request("video", args, cb)
+  }
+
+  // Pinned: the video plays in its own window in a corner of the screen,
+  // panel open or closed, until it is unpinned or the music stops. The
+  // corner and the screen hold for the session.
+  property bool videoPinned: false
+  property string videoCorner: "bottom-right"
+  property string videoScreen: ""
+  readonly property var videoCorners: ["top-left", "top-right", "bottom-right", "bottom-left"]
+
+  function pinVideo() {
+    var m = Hyprland.focusedMonitor
+    videoScreen = m ? String(m.name || "") : ""
+    videoHidden = false
+    videoPinned = true
+  }
+
+  function unpinVideo() { videoPinned = false }
+
+  function nextVideoCorner() {
+    var i = videoCorners.indexOf(videoCorner)
+    videoCorner = videoCorners[(i + 1) % videoCorners.length]
+  }
+
+  // Unpinned once the music has stopped for a moment: between two songs the
+  // player may briefly have none.
+  onHasMediaChanged: if (hasMedia) unpinTimer.stop(); else if (videoPinned) unpinTimer.restart()
+  Timer {
+    id: unpinTimer
+    interval: 3000
+    onTriggered: if (!root.hasMedia) root.videoPinned = false
+  }
+
+  LazyLoader {
+    active: root.videoPinned && root.videosEnabled
+    source: Qt.resolvedUrl("components/PinnedVideo.qml")
+    onItemChanged: if (item) item.octo = root
+  }
+
+  function setVideoOffset(track, offset, cb) {
+    request("videooffset", { artist: track.artist || "", title: track.title || "", offset: offset }, cb)
+  }
+
+  // As a song starts, its video and the next song's are fetched, panel open
+  // or not, so Now has them ready. Only once a length is known: the backend
+  // lines a clip up against it, and keeps what it found.
+  property string prefetchedFor: ""
+
+  function prefetchVideos() {
+    var c = current
+    if (!videosEnabled || !configured || !playing || !c || !c.title) return
+    var len = Math.round(duration > 0 ? duration : c.duration || 0)
+    if (len <= 0) return
+    var key = String(c.artist || "") + "\u001f" + String(c.title || "")
+    if (key === prefetchedFor) return
+    prefetchedFor = key
+    video(c, len, null, null)
+    var q = queue
+    var nx = index >= 0 && index + 1 < q.length ? q[index + 1] : null
+    if (nx && nx.title && nx.duration > 0) video(nx, nx.duration, null, null)
+  }
+
+  onPlayingChanged: Qt.callLater(prefetchVideos)
+  onDurationChanged: Qt.callLater(prefetchVideos)
+  onVideosEnabledChanged: Qt.callLater(prefetchVideos)
+  onIndexChanged: Qt.callLater(prefetchVideos)
+
   // ---- watchers -----------------------------------------------------------------
-  // The panel counts itself in while open: only then is the position polled
-  // and the server's queue looked at every 30 s.
+  // The panel counts itself in while open: only then (or while a video is
+  // pinned) is the position polled, and the server's queue looked at every 30 s.
 
   property int watchers: 0
 
@@ -851,7 +951,8 @@ Item {
   Timer {
     interval: 1000
     repeat: true
-    running: root.watchers > 0 && root.playing
+    // A pinned video follows the position too, panel closed or not.
+    running: (root.watchers > 0 || root.videoPinned) && root.playing
     triggeredOnStart: true
     onTriggered: {
       if (root.source === "local") root.send(["get_property", "time-pos"], root.reqPosition)
@@ -882,6 +983,8 @@ Item {
     function volumeUp(): void { root.setVolume(Math.min(100, Math.round(root.shownVolume) + 5)) }
     function volumeDown(): void { root.setVolume(Math.max(0, Math.round(root.shownVolume) - 5)) }
     function setVolume(percent: int): void { root.setVolume(Model.clamp(percent, 0, 100)) }
+    function pinVideo(): void { if (root.videoPinned) root.unpinVideo(); else root.pinVideo() }
+    function videoCorner(): void { root.nextVideoCorner() }
     function status(): string {
       var c = root.current
       return JSON.stringify({ source: root.source, playing: root.playing, id: c && c.id ? c.id : "",

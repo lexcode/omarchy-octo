@@ -242,7 +242,8 @@ var KEYS = {
   "/": "search", "j": "down", "k": "up", "g": "top", "G": "bottom",
   "n": "playNext", "a": "addToQueue", "L": "like", "A": "artist", "o": "album",
   "m": "menu", ".": "menu", "s": "shuffle", "r": "repeat", "x": "remove", "R": "radio",
-  "h": "left", "l": "right", "y": "pane", "c": "continueHere", "J": "moveDown", "K": "moveUp"
+  "h": "left", "l": "right", "y": "pane", "c": "continueHere", "J": "moveDown", "K": "moveUp",
+  "v": "video", "[": "videoBack", "]": "videoAhead"
 }
 
 function keyAction(text) {

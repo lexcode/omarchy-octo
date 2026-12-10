@@ -1,12 +1,13 @@
 import QtQuick
-import QtMultimedia
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 
-// The song's own music video from YouTube, muted, kept in step
-// with the audio (mpv or Octo Player). The backend's "video" command finds the
-// official clip, downloads it, and says how far the clip runs ahead of the
-// album track (`offset`, in seconds), since clips often have a longer intro.
+// Now's music video: the song's official clip above the player (VideoClip
+// finds it and keeps it in step), its controls on hover (VideoTools), and a
+// status line in its place while it is looked up, missing or pinned.
+// Off in the settings, or hidden from Now, it takes no room at all; pinned,
+// it plays in its own window (PinnedVideo) and this one steps aside.
 Item {
   id: root
 
@@ -18,23 +19,12 @@ Item {
   property real maxVideoHeight: width * 9 / 16
 
   readonly property var track: octo ? octo.current : null
-  readonly property string trackKey: track ? String(track.artist || "") + "\u001f" + String(track.title || "") : ""
-  readonly property int trackLength: Math.round(octo && octo.duration > 0 ? octo.duration
-                                                : track && track.duration > 0 ? track.duration : 0)
-
-  property var info: null           // backend result for infoFor
-  property string infoFor: ""
-  property bool loading: false
-  property string phase: ""        // looking | none | found | failed | unplayable
-  property string failure: ""
+  // Off in the settings, or hidden for now from Now's button.
+  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden
+  readonly property bool pinned: !!octo && octo.videoPinned
+  readonly property alias clip: vclip
 
   function t(key) { return tr ? tr.t(key) : key }
-
-  readonly property bool ready: !!info && info.found && !!info.path
-                                && player.mediaStatus !== MediaPlayer.InvalidMedia
-  readonly property real offset: info && info.found ? Number(info.offset || 0) : 0
-  // How far apart audio and video may drift before the video is moved back.
-  readonly property real tolerance: 0.6
 
   // Full width at 16:9 when there is room; less, and the clip is cropped to a
   // strip; too little for a useful strip, and it is not shown.
@@ -43,78 +33,18 @@ Item {
     return h >= Style.space(72) ? Math.round(h) : 0
   }
   // The height the video wants at full width, so the panel can grow by it.
-  readonly property real wantedHeight: ready && active ? Math.round(width * 9 / 16) : 0
+  readonly property real wantedHeight: vclip.ready && vclip.active ? Math.round(width * 9 / 16) : 0
   // Whether the video itself shows, at whatever height it has room for.
-  readonly property bool showing: ready && active && videoHeight > 0
+  readonly property bool showing: vclip.ready && vclip.active && videoHeight > 0
   // The status line takes the video's place; while the video shows, the cover,
   // title and artist under it already say what it is.
-  height: showing ? videoHeight : statusText.implicitHeight
-  visible: !!track
+  height: !wanted ? 0 : showing ? videoHeight : statusRow.height
+  visible: !!track && wanted
 
-  function load() {
-    // Wait for the length: it tells the backend how the clip may differ.
-    if (!active || !octo || !track || !trackKey || trackKey === infoFor || trackLength <= 0) return
-    var key = trackKey
-    infoFor = key
-    info = null
-    player.stop()
-    player.source = ""
-    loading = true
-    failure = ""
-    phase = "looking"
-    octo.request("video", { artist: track.artist || "", title: track.title || "", id: track.id || "",
-                            duration: trackLength },
-      function(ok, r, err) {
-        if (root.infoFor !== key) return
-        root.loading = false
-        if (!ok) { root.failure = String(err || ""); root.phase = "failed"; return }
-        root.info = r
-        root.phase = r.found ? "found" : "none"
-        if (r.found) player.source = "file://" + r.path
-      })
-  }
-
-  onTrackKeyChanged: load()
-  onTrackLengthChanged: load()
-  onActiveChanged: { load(); follow() }
-  Connections {
-    target: root.octo
-    function onPositionChanged() { root.sync(false) }
-    function onPlayingChanged() { root.follow() }
-  }
-
-  // Where the clip should be for where the song is, in seconds.
-  function clipTime() { return octo.position + offset }
-
-  function follow() {
-    if (!ready) return
-    if (active && octo.playing && clipTime() >= 0) { sync(true); player.play() }
-    else player.pause()
-  }
-
-  function sync(force) {
-    if (!ready || !active || player.mediaStatus === MediaPlayer.LoadingMedia) return
-    var want = clipTime()
-    if (want < 0) {                                  // the song's intro is longer: hold the first frame
-      if (player.playbackState === MediaPlayer.PlayingState) player.pause()
-      if (player.position !== 0) player.position = 0
-      return
-    }
-    if (octo.playing && player.playbackState !== MediaPlayer.PlayingState) player.play()
-    if (force || Math.abs(player.position / 1000 - want) > tolerance) player.position = Math.round(want * 1000)
-  }
-
-  MediaPlayer {
-    id: player
-    videoOutput: output
-    audioOutput: null
-    onMediaStatusChanged: {
-      if (mediaStatus === MediaPlayer.LoadedMedia) root.follow()
-      if (mediaStatus === MediaPlayer.InvalidMedia) root.phase = "unplayable"
-    }
-  }
+  function nudge(delta) { if (showing) vclip.nudge(delta) }
 
   Rectangle {
+    id: frame
     width: parent.width
     height: root.videoHeight
     visible: root.showing
@@ -122,38 +52,72 @@ Item {
     color: "black"
     clip: true
 
-    VideoOutput {
-      id: output
+    VideoClip {
+      id: vclip
       anchors.fill: parent
-      // Edge to edge: a clip that is not 16:9, or a short panel, crops, never bars.
-      fillMode: VideoOutput.PreserveAspectCrop
+      octo: root.octo
+      active: root.active && root.wanted && !root.pinned
+    }
+
+    HoverHandler { id: hover }
+
+    VideoTools {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      clip: vclip
+      tr: root.tr
+      hovered: hover.hovered
+      onPinRequested: root.octo.pinVideo()
     }
   }
 
-  Text {
-    id: statusText
+  // Instead of the video: what it is doing, and a way to try again or unpin.
+  Item {
+    id: statusRow
     anchors.bottom: parent.bottom
-    visible: !root.showing
     width: parent.width
-    textFormat: Text.PlainText
-    // Built in the binding, so it follows a change of language.
-    text: {
-      var i = root.info
-      switch (root.phase) {
-      case "looking": return root.t("video.looking")
-      case "none": return root.t("video.none")
-      case "failed": return root.t("video.failed").arg(root.failure)
-      case "unplayable": return root.t("video.unplayable")
-      case "found":
-        if (!i) return ""                              // a new song is starting
-        var key = i.sure < 0.3 ? "video.foundUnsure" : Math.abs(i.offset) >= 0.5 ? "video.foundLinedUp" : "video.found"
-        return root.t(key).arg(i.title).arg(i.channel).arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1))
+    height: Math.max(statusText.implicitHeight, action.visible ? action.height : 0)
+    visible: !root.showing
+
+    Text {
+      id: statusText
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.left: parent.left
+      anchors.right: action.visible ? action.left : parent.right
+      textFormat: Text.PlainText
+      // Built in the binding, so it follows a change of language.
+      text: {
+        if (root.pinned) return root.t("video.pinned")
+        var i = vclip.info
+        switch (vclip.phase) {
+        case "looking": return root.t("video.looking")
+        case "none": return root.t(i && i.exhausted ? "video.noneOther" : "video.none")
+        case "failed": return root.t("video.failed").arg(vclip.failure)
+        case "unplayable": return root.t("video.unplayable")
+        case "found":
+          if (!i) return ""                              // a new song is starting
+          var key = i.sure < 0.3 ? "video.foundUnsure" : Math.abs(i.offset) >= 0.5 ? "video.foundLinedUp" : "video.found"
+          return root.t(key).arg(i.title).arg(i.channel).arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1))
+        }
+        return ""
       }
-      return ""
+      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.62)
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
     }
-    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.62)
-    font.family: Style.font.family
-    font.pixelSize: Style.font.caption
-    elide: Text.ElideRight
+
+    Button {
+      id: action
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.right: parent.right
+      visible: root.pinned || vclip.phase === "none" || vclip.phase === "failed" || vclip.phase === "unplayable"
+      iconText: root.pinned ? "\u{F0404}" : "\u{F0450}"
+      text: root.t(root.pinned ? "video.unpin" : vclip.phase === "failed" ? "video.retry" : "video.another")
+      foreground: root.foreground
+      fontSize: Style.font.caption
+      onClicked: root.pinned ? root.octo.unpinVideo() : vclip.tryAgain()
+    }
   }
 }
