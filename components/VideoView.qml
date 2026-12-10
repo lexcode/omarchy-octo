@@ -100,7 +100,9 @@ Item {
         case "found":
           if (!i) return ""                              // a new song is starting
           var key = i.sure < 0.3 ? "video.foundUnsure" : Math.abs(i.offset) >= 0.5 ? "video.foundLinedUp" : "video.found"
-          return root.t(key).arg(i.title).arg(i.channel).arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1))
+          var line = root.t(key).arg(i.title).arg(i.channel)
+          // Only "lined up by %3 s" has a third value to fill.
+          return key === "video.foundLinedUp" ? line.arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1)) : line
         }
         return ""
       }
