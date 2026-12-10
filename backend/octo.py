@@ -911,6 +911,8 @@ def cmd_localqueue(_args):
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 VIDEO_SAME = 1.5             # seconds: lengths this close need no lining up
 VIDEO_KEEP = 60              # videos kept on disk, the oldest played go first
+VIDEO_KEEP_MIN = 5           # fewer, and fetching the next song could drop the one playing
+VIDEO_HEIGHT = 480           # lines the clip has at most, unless the settings say otherwise
 VIDEO_TRIES = 3              # candidates downloaded at most, looking for a moving one
 VIDEO_BAD = ("live", "ao vivo", "en vivo", "cover", "lyric", "letra", "reaction", "karaoke",
              "instrumental", "remix", "acoustic", "acustico", "reanimation", "demo",
@@ -918,7 +920,6 @@ VIDEO_BAD = ("live", "ao vivo", "en vivo", "cover", "lyric", "letra", "reaction"
 VIDEO_CLIP_WORDS = ("official video", "official music video", "official mv", "clipe oficial",
                     "video oficial", "vídeo oficial", "videoclipe", "videoclip", "clip officiel",
                     "offizielles video", "music video")
-VIDEO_FORMAT = "bv*[height<=480][vcodec^=avc1][ext=mp4]/bv*[height<=480][ext=mp4]/bv*[height<=480]"
 YTM_SEARCH = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
 YTM_VIDEOS = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D"   # the search's "Videos" filter
 VIEWS = re.compile(r"^([\d.]+)\s*([KMB]?)\s+views?$")
@@ -1044,9 +1045,12 @@ def score_clip(c, artist, title, duration):
     return score
 
 
-def find_candidates(artist, title, duration):
+def find_candidates(artist, title, duration, skip=()):
+    """The best few clips, leaving out `skip`: clips already turned down."""
     scored = []
     for c in ytm_search("%s %s" % (artist, title)):
+        if c["id"] in skip:
+            continue
         s = score_clip(c, artist, title, duration)
         if s is not None and s >= 4:
             scored.append((s, c))
@@ -1165,6 +1169,41 @@ def video_cache():
 
 
 VIDEO_LOCK = threading.Lock()
+VIDEO_SONG_LOCKS = {}
+
+
+def song_lock(key):
+    """One lookup per song at a time: the panel and the prefetch may ask at
+    once, and two downloads of one clip would write the same file."""
+    with VIDEO_LOCK:
+        return VIDEO_SONG_LOCKS.setdefault(key, threading.Lock())
+
+
+def video_format(height):
+    return "bv*[height<={0}][vcodec^=avc1][ext=mp4]/bv*[height<={0}][ext=mp4]/bv*[height<={0}]".format(height)
+
+
+def setting_number(value, default, low, high):
+    """A number from the settings, kept in bounds; the default when unreadable."""
+    try:
+        return max(low, min(int(value), high))
+    except (TypeError, ValueError):
+        return default
+
+
+def video_key(args):
+    artist = text(args.get("artist"), 200)
+    title = text(args.get("title"), 200)
+    if not title:
+        raise Fail("no title")
+    return artist, title, "%s\x1f%s" % (artist.lower(), title.lower())
+
+
+def save_video_hit(path, key, hit):
+    with VIDEO_LOCK:
+        _, cache = video_cache()
+        cache[key] = hit
+        write_private(path, json.dumps(cache))
 
 
 def prune_videos(folder, limit):
@@ -1177,12 +1216,13 @@ def prune_videos(folder, limit):
         pass
 
 
-def fetch_video(folder, video_id):
-    path = os.path.join(folder, video_id + ".mp4")
+def fetch_video(folder, video_id, height=VIDEO_HEIGHT):
+    # The height is in the name: another quality is another download.
+    path = os.path.join(folder, "%s.%dp.mp4" % (video_id, height))
     if not os.path.exists(path):
         # googlevideo refuses Range requests, which players need to seek, so
         # the video is fetched whole and played from disk.
-        ytdlp(["-f", VIDEO_FORMAT, "--no-part", "-o", path + ".dl",
+        ytdlp(["-f", video_format(height), "--no-part", "-o", path + ".dl",
                "https://www.youtube.com/watch?v=" + video_id], timeout=120)
         os.replace(path + ".dl", path)
     os.utime(path, None)
@@ -1190,44 +1230,72 @@ def fetch_video(folder, video_id):
 
 
 def cmd_video(args, cfg):
-    artist = text(args.get("artist"), 200)
-    title = text(args.get("title"), 200)
+    """The song's clip, found, downloaded and lined up; cached per song.
+
+    `refresh` turns down the clip found before (and every one turned down
+    already) and looks for the next best; once none is left it says so, and
+    the refresh after that starts over from the best.
+    """
+    artist, title, key = video_key(args)
     song_id = maybe_id(args.get("id"))
     duration = number(args.get("duration"), 0, 24 * 3600)
-    if not title:
-        raise Fail("no title")
-    key = "%s\x1f%s" % (artist.lower(), title.lower())
-    path, cache = video_cache()
-    hit = cache.get(key)
+    height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    keep = setting_number(args.get("keep"), VIDEO_KEEP, VIDEO_KEEP_MIN, 1000)
+    refresh = bool(args.get("refresh"))
     folder = os.path.join(cache_dir(), "videos")
     private_dir(cache_dir())
     private_dir(folder)
-    if not isinstance(hit, dict) or hit.get("v") != 2 or args.get("refresh"):
-        hit = {"v": 2, "found": False, "at": time.time(), "tried": []}
-        for c in find_candidates(artist, title, duration):
-            mp4 = fetch_video(folder, c["id"])
-            hit["tried"].append(c["id"])
-            if is_moving(mp4):
-                hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["artist"],
-                           videoDuration=c["duration"], score=c["score"])
-                break
-            os.unlink(mp4)                             # a still cover: not worth keeping
-        prune_videos(folder, VIDEO_KEEP)
-    result = dict(hit)
-    if hit["found"]:
-        vdur = hit.get("videoDuration") or 0
-        if "offset" not in hit:
-            if duration > 0 and vdur and abs(vdur - duration) <= VIDEO_SAME:
-                hit["offset"], hit["sure"] = 0.0, 1.0
-            elif song_id:
-                hit["offset"], hit["sure"] = line_up(cfg, song_id, hit["videoId"], vdur - duration)
-        result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0),
-                      path=fetch_video(folder, hit["videoId"]))
-    with VIDEO_LOCK:
-        _, cache = video_cache()
-        cache[key] = hit
-        write_private(path, json.dumps(cache))
+    with song_lock(key):
+        path, cache = video_cache()
+        hit = cache.get(key)
+        valid = isinstance(hit, dict) and hit.get("v") == 2
+        if not valid or refresh:
+            skip = []
+            if valid and refresh and not hit.get("exhausted"):
+                skip = list(dict.fromkeys(list(hit.get("rejected") or []) + list(hit.get("tried") or [])))
+            hit = {"v": 2, "found": False, "at": time.time(), "tried": [], "rejected": skip}
+            for c in find_candidates(artist, title, duration, skip):
+                mp4 = fetch_video(folder, c["id"], height)
+                hit["tried"].append(c["id"])
+                if is_moving(mp4):
+                    hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["artist"],
+                               videoDuration=c["duration"], score=c["score"])
+                    break
+                os.unlink(mp4)                         # a still cover: not worth keeping
+            if not hit["found"] and skip:
+                hit["exhausted"] = True                # every other clip was turned down
+            prune_videos(folder, keep)
+        result = dict(hit)
+        if hit["found"]:
+            vdur = hit.get("videoDuration") or 0
+            # Lined up only once the song's length is known: an offset worked
+            # out against no length would be cached wrong for good.
+            if "offset" not in hit and duration > 0:
+                if vdur and abs(vdur - duration) <= VIDEO_SAME:
+                    hit["offset"], hit["sure"] = 0.0, 1.0
+                elif song_id:
+                    hit["offset"], hit["sure"] = line_up(cfg, song_id, hit["videoId"], vdur - duration)
+            result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0),
+                          path=fetch_video(folder, hit["videoId"], height))
+        save_video_hit(path, key, hit)
     return result
+
+
+def cmd_videooffset(args, cfg):
+    """Sets by hand how far the song's clip runs ahead of it, in seconds."""
+    _, _, key = video_key(args)
+    try:
+        offset = round(max(-600.0, min(float(args.get("offset")), 600.0)), 2)
+    except (TypeError, ValueError):
+        raise Fail("no offset")
+    with song_lock(key):
+        path, cache = video_cache()
+        hit = cache.get(key)
+        if not isinstance(hit, dict) or not hit.get("found"):
+            raise Fail("no video for this song")
+        hit.update(offset=offset, sure=1.0, manual=True)
+        save_video_hit(path, key, hit)
+    return {"offset": offset, "sure": 1.0}
 
 
 # Commands that need no server config.
@@ -1259,6 +1327,7 @@ COMMANDS = {
     "enqueue": cmd_enqueue,
     "persist": cmd_persist,
     "video": cmd_video,
+    "videooffset": cmd_videooffset,
 }
 
 

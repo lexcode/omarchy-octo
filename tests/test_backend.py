@@ -332,7 +332,7 @@ class Video(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
                 mock.patch.object(octo, "find_candidates", return_value=candidates) as find, \
-                mock.patch.object(octo, "fetch_video", side_effect=lambda folder, vid: self.touch(folder, vid)), \
+                mock.patch.object(octo, "fetch_video", side_effect=self.touch), \
                 mock.patch.object(octo, "is_moving", side_effect=lambda p: "stillcover1" not in p), \
                 mock.patch.object(octo, "line_up", return_value=(20.6, 0.7)) as line_up:
             args = {"artist": "Pitty", "title": "Equalize", "duration": 232, "id": "1dYFCfmeVrTslAANCHMKJI"}
@@ -344,10 +344,124 @@ class Video(unittest.TestCase):
             self.assertEqual(find.call_count, 1)
             self.assertEqual(line_up.call_count, 1)
 
-    def touch(self, folder, vid):
-        path = os.path.join(folder, vid + ".mp4")
+    def touch(self, folder, vid, height=480):
+        path = os.path.join(folder, "%s.%dp.mp4" % (vid, height))
         open(path, "w").close()
         return path
+
+    SONG = {"artist": "Pitty", "title": "Equalize", "duration": 232, "id": "1dYFCfmeVrTslAANCHMKJI"}
+
+    def cached(self, d, candidates, **patches):
+        """cmd_video with YouTube, downloads and lining up stubbed; `find`
+        returns the candidates not skipped."""
+        def find(artist, title, duration, skip=()):
+            return [c for c in candidates if c["id"] not in skip]
+        stack = [mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}),
+                 mock.patch.object(octo, "find_candidates", side_effect=find),
+                 mock.patch.object(octo, "fetch_video", side_effect=patches.get("fetch", self.touch)),
+                 mock.patch.object(octo, "is_moving", return_value=True),
+                 mock.patch.object(octo, "line_up", side_effect=patches.get("line_up", lambda *a: (0.0, 0.5)))]
+        return stack
+
+    def run_video(self, d, candidates, args, **patches):
+        stack = self.cached(d, candidates, **patches)
+        for p in stack:
+            p.start()
+        try:
+            return octo.cmd_video(args, None)
+        finally:
+            for p in reversed(stack):
+                p.stop()
+
+    def candidates(self, *ids):
+        return [dict(clip("Equalize (Clipe Oficial)"), id=i, score=9.0 - n) for n, i in enumerate(ids)]
+
+    def test_try_again_turns_down_every_clip_seen_then_starts_over(self):
+        cands = self.candidates("aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_video(d, cands, self.SONG)["videoId"], "aaaaaaaaaaa")
+            again = dict(self.SONG, refresh=True)
+            self.assertEqual(self.run_video(d, cands, again)["videoId"], "bbbbbbbbbbb")
+            self.assertEqual(self.run_video(d, cands, again)["videoId"], "ccccccccccc")
+            none = self.run_video(d, cands, again)
+            self.assertFalse(none["found"])
+            self.assertTrue(none["exhausted"])
+            # Asked without refresh, the answer stays "none left".
+            self.assertFalse(self.run_video(d, cands, self.SONG)["found"])
+            self.assertEqual(self.run_video(d, cands, again)["videoId"], "aaaaaaaaaaa")
+
+    def test_a_song_whose_length_is_unknown_is_not_lined_up_yet(self):
+        cands = [dict(clip("Equalize (Clipe Oficial)", duration=255), id="aaaaaaaaaaa", score=9.0)]
+        line_up = mock.Mock(return_value=(20.0, 0.8))
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_video(d, cands, dict(self.SONG, duration=0), line_up=line_up)
+            self.assertEqual((r["offset"], r["sure"]), (0.0, 0.0))
+            line_up.assert_not_called()
+            r = self.run_video(d, cands, self.SONG, line_up=line_up)
+            self.assertEqual(r["offset"], 20.0)
+            line_up.assert_called_once()
+
+    def test_an_offset_set_by_hand_is_kept(self):
+        cands = self.candidates("aaaaaaaaaaa")
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            with self.assertRaises(octo.Fail):
+                octo.cmd_videooffset(dict(self.SONG, offset=1), None)
+            self.run_video(d, cands, self.SONG, line_up=lambda *a: (3.0, 0.1))
+            self.assertEqual(octo.cmd_videooffset(dict(self.SONG, offset="4.5"), None),
+                             {"offset": 4.5, "sure": 1.0})
+            r = self.run_video(d, cands, self.SONG)
+            self.assertEqual((r["offset"], r["sure"]), (4.5, 1.0))
+            with self.assertRaises(octo.Fail):
+                octo.cmd_videooffset(dict(self.SONG, offset="soon"), None)
+
+    def test_the_quality_asked_for_is_downloaded_within_bounds(self):
+        heights = []
+        def fetch(folder, vid, height=480):
+            heights.append(height)
+            return self.touch(folder, vid, height)
+        cands = self.candidates("aaaaaaaaaaa")
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_video(d, cands, dict(self.SONG, height=720), fetch=fetch)
+            self.assertTrue(r["path"].endswith("aaaaaaaaaaa.720p.mp4"))
+            self.run_video(d, cands, dict(self.SONG, height=99999), fetch=fetch)
+            self.run_video(d, cands, dict(self.SONG, height="junk"), fetch=fetch)
+        self.assertEqual(heights[:2], [720, 720])
+        self.assertEqual(heights[2:], [2160, 480])
+        self.assertIn("height<=720", octo.video_format(720))
+
+    def test_two_asks_for_one_song_download_it_once(self):
+        calls = []
+        def fetch(folder, vid, height=480):
+            calls.append(vid)
+            time.sleep(0.05)
+            return self.touch(folder, vid, height)
+        cands = self.candidates("aaaaaaaaaaa")
+        with tempfile.TemporaryDirectory() as d:
+            stack = self.cached(d, cands, fetch=fetch)
+            for p in stack:
+                p.start()
+            try:
+                threads = [threading.Thread(target=octo.cmd_video, args=(self.SONG, None)) for _ in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            finally:
+                for p in reversed(stack):
+                    p.stop()
+        # The first looks and downloads (twice: once to check it moves, once
+        # for its path); the second finds it cached and only asks for the path.
+        self.assertEqual(len(calls), 3)
+
+    def test_keep_never_drops_below_a_few_videos(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(8):
+                p = os.path.join(d, "v%d.480p.mp4" % i)
+                open(p, "w").close()
+                os.utime(p, (i, i))
+            with mock.patch.object(octo, "prune_videos", wraps=octo.prune_videos) as prune:
+                self.run_video(d, self.candidates("aaaaaaaaaaa"), dict(self.SONG, keep=1))
+            self.assertEqual(prune.call_args[0][1], octo.VIDEO_KEEP_MIN)
 
 
 if __name__ == "__main__":
