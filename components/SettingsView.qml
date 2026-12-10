@@ -5,7 +5,8 @@ import qs.Ui
 import "../OctoModel.js" as Model
 
 // The panel's Settings, behind the gear in the tab row: music videos on or
-// off, their quality and how many stay on disk. Shown from the service's
+// off, where they come from (downloaded, streamed, or both), their quality
+// and how many stay on disk. Shown from the service's
 // values (what is in effect); a change is handed to the panel, which writes
 // it to the widget's entry in shell.json.
 Item {
@@ -24,6 +25,8 @@ Item {
   readonly property bool videos: !!octo && octo.videosEnabled
   readonly property int quality: octo ? octo.videoHeight : 480
   readonly property int keep: octo ? octo.videoKeep : 60
+  readonly property string source: octo ? octo.videoSource : "both"
+  readonly property var sources: ["download", "both", "stream"]
   readonly property var heights: [360, 480, 720, 1080]
   readonly property int keepStep: 10
   // A 480p video is about 10 MB; the size grows with the lines.
@@ -61,6 +64,45 @@ Item {
         checked: root.videos
         foreground: root.foreground
         onClicked: root.changeRequested({ videos: !root.videos })
+      }
+
+      // Where videos come from
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        opacity: root.videos ? 1 : 0.45
+        enabled: root.videos
+
+        Text {
+          textFormat: Text.PlainText
+          text: root.t("settings.source")
+          color: root.foreground
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+        }
+        Row {
+          spacing: Style.space(4)
+          Repeater {
+            model: root.sources
+            Button {
+              required property var modelData
+              text: root.t("settings.source." + modelData)
+              selected: root.source === modelData
+              foreground: root.foreground
+              fontSize: Style.font.bodySmall
+              onClicked: if (!selected) root.changeRequested({ videoSource: modelData })
+            }
+          }
+        }
+        Text {
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: root.t("settings.source." + root.source + "Hint")
+          color: root.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
       }
 
       // Quality

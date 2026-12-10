@@ -25,7 +25,9 @@ Item {
   readonly property bool episode: Model.isEpisode(track)
   readonly property bool fetching: episode && !!octo && octo.episodeVideoBusy === track.id
   readonly property bool watched: episode && track.video === true
-  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && (!episode || watched || fetching)
+  // Streamed, the picture plays in a window of its own (VideoWindow), not here.
+  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && octo.videoSource !== "stream"
+                                 && (!episode || watched || fetching)
   readonly property bool pinned: !!octo && octo.videoPinned
   readonly property alias clip: vclip
 
@@ -97,7 +99,7 @@ Item {
         if (root.pinned) return root.t("video.pinned")
         var i = vclip.info
         switch (vclip.phase) {
-        case "looking": return root.t(root.episode ? "video.loading" : "video.looking")
+        case "looking": return root.t(!root.episode ? "video.looking" : root.track.source === "stream" ? "video.pictureLoading" : "video.loading")
         case "none": return root.t(i && i.exhausted ? "video.noneOther" : "video.none")
         case "failed": return root.t("video.failed").arg(vclip.failure)
         case "unplayable": return root.t("video.unplayable")

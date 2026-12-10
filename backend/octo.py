@@ -431,6 +431,12 @@ def mpv_alive():
     return os.path.exists(socket_path()) and mpv_command(["get_property", "pid"], 0.5) is not None
 
 
+def mpv_streams():
+    """Whether the running mpv can stream from YouTube (yt-dlp on)."""
+    r = mpv_command(["get_property", "ytdl"], 0.5)
+    return bool(r) and r.get("data") is True
+
+
 def write_private(path, content, binary=False):
     tmp = "%s.%d.tmp" % (path, threading.get_ident())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -450,10 +456,14 @@ def stream_url(cfg, s):
     downloaded video."""
     if s.get("type") != "episode":
         return api_url(cfg, "stream", {"id": s["id"]})
-    # Its video, when it is to be watched: a file the helper downloaded,
-    # found again from the episode's id, never a path the shell sent.
+    # Its video, when it is to be watched: streamed, or a file the helper
+    # downloaded, found again from the episode's id, never a path or an
+    # address the shell sent.
     video = episode_video(s["id"]) if s.get("video") else None
-    return video["path"] if video else s["url"]
+    if video and s.get("source") == "stream":
+        return youtube_stream(video["videoId"])
+    path = episode_video_file(video, "av") if video else None
+    return path or s["url"]
 
 
 def entry_line(s):
@@ -473,8 +483,10 @@ def persist_queue(queue):
 
 
 def start_queue(cfg, queue, index):
+    """Plays the queue; True when that took a new mpv (the shell connects
+    to it again)."""
     with PLAYER_LOCK:
-        _start_queue(cfg, queue, index)
+        return _start_queue(cfg, queue, index)
 
 
 def _start_queue(cfg, queue, index):
@@ -490,11 +502,19 @@ def _start_queue(cfg, queue, index):
     write_private(playlist_file, "\n".join(lines) + "\n")
     persist_queue(queue)
 
+    if mpv_alive() and not mpv_streams():
+        # Started by an older helper, with yt-dlp off: it can't stream a
+        # watched episode. A new one takes over.
+        if any(s.get("source") == "stream" for s in queue):
+            mpv_command(["quit"])
+            deadline = time.monotonic() + 3
+            while mpv_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
     if mpv_alive():
         mpv_command(["loadlist", playlist_file, "replace"])
         mpv_command(["playlist-play-index", index])
         mpv_command(["set_property", "pause", False])
-        return
+        return False
 
     try:
         os.unlink(socket_path())
@@ -507,7 +527,12 @@ def _start_queue(cfg, queue, index):
             "--audio-display=no",
             "--no-terminal",
             "--idle=no",
-            "--ytdl=no",
+            # yt-dlp only for the `ytdl://` addresses the helper writes
+            # (youtube_stream): every other address is excluded, so a
+            # feed's never goes through it.
+            "--ytdl=yes",
+            "--script-opts=ytdl_hook-exclude=.",
+            "--ytdl-format=bestaudio/best",
             "--load-unsafe-playlists=no",
             "--title=Octo",
             "--input-ipc-server=" + socket_path(),
@@ -525,7 +550,7 @@ def _start_queue(cfg, queue, index):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         if mpv_alive():
-            return
+            return True
         time.sleep(0.1)
     raise Fail("mpv did not start")
 
@@ -899,8 +924,8 @@ def cmd_play(args, cfg):
     if args.get("shuffle"):
         random.shuffle(queue)
         index = 0
-    start_queue(cfg, queue, index)
-    return {"queue": queue, "index": index}
+    fresh = start_queue(cfg, queue, index)
+    return {"queue": queue, "index": index, "fresh": fresh}
 
 
 def cmd_enqueue(args, cfg):
@@ -919,6 +944,13 @@ def _enqueue(args, cfg):
         return {"queue": adding, "index": 0, "started": True}
     index = number(args.get("index"), 0, len(queue))
     at = index + 1 if args.get("mode") == "next" else len(queue)
+    if any(s.get("source") == "stream" for s in adding) and not mpv_streams():
+        # Added to an mpv that can't stream it: the queue starts again in a
+        # new one, from the item playing (its place is lost: a rare case,
+        # only once after an update).
+        queue = queue[:at] + adding + queue[at:]
+        start_queue(cfg, queue[:MAX_QUEUE], index)
+        return {"queue": queue[:MAX_QUEUE], "index": index, "started": True, "fresh": True}
     for i, s in enumerate(adding):
         mpv_command(["loadfile", stream_url(cfg, s), "insert-at", at + i])
     queue = queue[:at] + adding + queue[at:]
@@ -1854,11 +1886,16 @@ def cmd_episodeprogress(args):
 # --- episode videos ----------------------------------------------------------
 # Many shows put each episode on YouTube too. Asked for one ("Watch video"),
 # the helper searches YouTube for the episode's title and keeps the upload of
-# a channel named like the show, about as long as the episode. It is
-# downloaded whole, picture and sound, and mpv then plays that file instead
-# of the feed's audio (ads differ between the two, so one can't be kept in
-# step with the other), while the panel shows its picture. Hour-long files
-# are big: only the last few are kept.
+# a channel named like the show, about as long as the episode. Its sound then
+# plays in mpv instead of the feed's audio (ads differ between the two, so
+# one can't be kept in step with the other), and the panel shows its picture.
+# How depends on the settings' video source:
+#   download  the video is downloaded whole, picture and sound (minutes),
+#             then mpv plays that file;
+#   both      mpv streams its sound from YouTube at once, while the picture
+#             alone is downloaded for the panel;
+#   stream    mpv streams its sound, and the picture streams in a window.
+# Hour-long files are big: only the last few are kept.
 
 EPISODE_VIDEO_KEEP = 3        # episode videos kept on disk, the oldest played go first
 EPISODE_VIDEO_TRIES = 8       # search results looked at
@@ -1874,14 +1911,33 @@ def episode_video_dir():
     return os.path.join(cache_dir(), "episode-videos")
 
 
+# What an episode's video is downloaded as: picture and sound (mpv plays
+# it), or the picture alone (the panel shows it while the sound streams).
+VIDEO_FILES = {"av": "%s.av.mp4", "v": "%s.v.mp4"}
+
+
 def episode_video(eid):
-    """What was found for the episode, with its file, if it is still on disk."""
+    """What was found for the episode: its video's id, title and length."""
     hit = read_json(episode_video_index(), {}).get(eid)
     if not isinstance(hit, dict) or not hit.get("found") or not VIDEO_ID.match(str(hit.get("videoId") or "")):
         return None
-    path = os.path.join(episode_video_dir(), "%s.mp4" % hit["videoId"])
     # Its sound is the one playing: in step by nature, nothing to line up.
-    return dict(hit, path=path, offset=0.0, sure=1.0) if os.path.isfile(path) else None
+    return dict(hit, offset=0.0, sure=1.0)
+
+
+def episode_video_file(hit, kind):
+    """The video's file of that kind, if it is on disk."""
+    path = os.path.join(episode_video_dir(), VIDEO_FILES[kind] % hit["videoId"])
+    return path if os.path.isfile(path) else None
+
+
+def youtube_stream(video_id):
+    """What mpv streams a video's sound from. Only `ytdl://` addresses go
+    through yt-dlp in mpv (start_queue), and only the helper writes them,
+    from an id it checked: never a feed's address."""
+    if not VIDEO_ID.match(str(video_id or "")):
+        raise Fail("bad id")
+    return "ytdl://https://www.youtube.com/watch?v=" + video_id
 
 
 def show_name(show):
@@ -1937,14 +1993,19 @@ def yt_search(query, count=EPISODE_VIDEO_TRIES):
     return found
 
 
-def fetch_episode_video(video_id, height):
-    """The video with its sound, as one mp4 in the episode videos folder."""
+def fetch_episode_video(video_id, height, kind="av"):
+    """The video, with its sound ("av") or without ("v"), as one mp4 in the
+    episode videos folder."""
     folder = episode_video_dir()
-    path = os.path.join(folder, "%s.mp4" % video_id)
+    path = os.path.join(folder, VIDEO_FILES[kind] % video_id)
     if not os.path.isfile(path):
+        if kind == "av":
+            fmt = ("bv*[height<={0}][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<={0}][ext=mp4]+ba[ext=m4a]/"
+                   "b[height<={0}][ext=mp4]/bv*[height<={0}]+ba").format(height)
+        else:
+            fmt = video_format(height)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            ytdlp(["-f", "bv*[height<={0}][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<={0}][ext=mp4]+ba[ext=m4a]/"
-                   "b[height<={0}][ext=mp4]/bv*[height<={0}]+ba".format(height),
+            ytdlp(["-f", fmt,
                    "--merge-output-format", "mp4", "-o", os.path.join(tmp, "v.%(ext)s"),
                    "https://www.youtube.com/watch?v=" + video_id], timeout=EPISODE_VIDEO_TIMEOUT, tries=1)
             got = [n for n in os.listdir(tmp) if n.endswith(".mp4")]
@@ -1957,7 +2018,9 @@ def fetch_episode_video(video_id, height):
 
 
 def cmd_episodevideo(args):
-    """The episode's video, found and downloaded; what was found is kept.
+    """The episode's video, found, and downloaded as `fetch` says: "av"
+    (picture and sound), "v" (the picture alone), or "none" (found only, to
+    be streamed). What was found is kept; `path` is the file fetched.
 
     `refresh` turns the one found down for the next best, as for songs."""
     eid = maybe_id(args.get("id"))
@@ -1967,15 +2030,22 @@ def cmd_episodevideo(args):
     duration = number(args.get("duration"), 0, 48 * 3600)
     height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
     refresh = bool(args.get("refresh"))
+    fetch = args.get("fetch") if args.get("fetch") in ("av", "v", "none") else "av"
     private_dir(cache_dir())
     private_dir(episode_video_dir())
+
+    def answer(hit):
+        if fetch == "none":
+            return hit
+        path = fetch_episode_video(hit["videoId"], height, fetch)
+        return dict(hit, path=path)
+
     with song_lock(eid):
         old = read_json(episode_video_index(), {}).get(eid)
         old = old if isinstance(old, dict) else None
         have = episode_video(eid)
         if have and not refresh:
-            os.utime(have["path"], None)
-            return have
+            return answer(have)
         skip = []
         if old and refresh and not old.get("exhausted"):
             skip = list(dict.fromkeys(list(old.get("rejected") or []) + ([old["videoId"]] if old.get("videoId") else [])))
@@ -1987,7 +2057,6 @@ def cmd_episodevideo(args):
                 scored.append((s, c))
         if scored:
             c = max(scored, key=lambda sc: sc[0])[1]
-            fetch_episode_video(c["id"], height)
             hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["channel"],
                        videoDuration=c["duration"])
         elif skip:
@@ -2006,7 +2075,10 @@ def cmd_episodevideo(args):
             if len(index) > MAX_PROGRESS:
                 index = dict(list(index.items())[-MAX_PROGRESS:])
             save_json(episode_video_index(), index)
-    return reply or episode_video(eid) or hit
+        found = episode_video(eid)
+        if reply or not found:
+            return reply or hit
+        return answer(found)
 
 
 def episode_arg(s):
@@ -2034,9 +2106,12 @@ def episode_arg(s):
         "position": max(0.0, min(position, 48 * 3600.0)) if math.isfinite(position) else 0.0,
         "played": s.get("played") is True,
     }
+    # Watched: its video's sound plays, streamed or from the file downloaded
+    # with it. Without either, the feed's audio.
     video = episode_video(eid) if s.get("video") is True else None
-    if video:
-        entry.update(video=True, videoDuration=number(video.get("videoDuration"), 0, 48 * 3600))
+    source = s.get("source") if s.get("source") in ("file", "stream") else "file"
+    if video and (source == "stream" or episode_video_file(video, "av")):
+        entry.update(video=True, source=source, videoDuration=number(video.get("videoDuration"), 0, 48 * 3600))
     return entry
 
 

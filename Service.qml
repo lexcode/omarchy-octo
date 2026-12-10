@@ -290,6 +290,12 @@ Item {
         // what decides whether an episode picks up where it was left.
         send(["get_property", "playlist-pos"], root.reqLoaded)
       }
+    } else if (msg.event === "end-file" && msg.reason === "error" && Model.isEpisode(root.localCurrent)
+               && root.localCurrent.source === "stream" && root.localCurrent.video === true) {
+      // YouTube wouldn't stream it (yt-dlp breaks now and then): on in the
+      // feed's audio, from where it was, rather than on to the next.
+      root.say("notice.streamFailed")
+      root.listenToEpisode(root.localCurrent)
     } else if (msg.event === "end-file" && msg.reason === "eof" && root.localCurrent) {
       if (Model.isEpisode(root.localCurrent)) root.markEpisode(root.localCurrent, true)
       else root.scrobble(root.localCurrent.id, true)
@@ -456,9 +462,10 @@ Item {
     return saved && saved.video !== undefined ? saved.video : item.video === true
   }
 
-  // The episode as it should play: watched or listened to.
+  // The episode as it should play: watched (its video's sound, from the
+  // source the settings say) or listened to.
   function withWatch(item) {
-    return Model.isEpisode(item) ? Object.assign({}, item, { video: isWatched(item) }) : item
+    return Model.isEpisode(item) ? Object.assign({}, item, { video: isWatched(item), source: episodeSource }) : item
   }
 
   function watchEpisode(item, refresh) {
@@ -467,8 +474,10 @@ Item {
     var asked = Date.now()
     episodeVideoBusy = id
     say("notice.fetchingVideo")
+    // Downloaded whole first (minutes), or found only: its sound streams.
     request("episodevideo", { id: id, title: item.title || "", show: item.show || item.artist || "",
-                              duration: Math.round(item.duration || 0), height: videoHeight, refresh: refresh === true },
+                              duration: Math.round(item.duration || 0), height: videoHeight, refresh: refresh === true,
+                              fetch: episodeSource === "file" ? "av" : "none" },
       function(ok, r, err) {
         root.episodeVideoBusy = ""
         if (!ok) { root.say(err); return }
@@ -509,9 +518,10 @@ Item {
     var cur = localCurrent
     var here = Model.isEpisode(cur) && cur.id === item.id
     var from = here ? cur : item
-    var audioAt = here ? Model.toAudioTime(cur, localPosition)
+    var audioAt = here && localPosition > 0 ? Model.toAudioTime(cur, localPosition)
                        : Model.resumeAt(episodeState(item), item.duration || 0)
-    var next = Object.assign({}, from, { video: video, videoDuration: videoDuration || from.videoDuration || 0 })
+    var next = Object.assign({}, from, { video: video, source: episodeSource,
+                                         videoDuration: videoDuration || from.videoDuration || 0 })
     var opts = { position: Model.toPlayTime(next, audioAt) }
     if (!here) { playSongs([next], 0, opts); return }
     var q = localQueue.slice()
@@ -559,7 +569,8 @@ Item {
       if (!ok) { root.lastError = err; root.say(err); return }
       root.localQueue = Array.isArray(r.queue) ? r.queue : []
       root.localIndex = -1
-      if (mpv.connected) root.setLocalIndex(Number(r.index) || 0)
+      // A new mpv (one that can stream took over): connected to again.
+      if (mpv.connected && r.fresh !== true) root.setLocalIndex(Number(r.index) || 0)
       else root.connectMpv()
     })
   }
@@ -613,6 +624,7 @@ Item {
         function(ok, r, err) {
           if (!ok) { root.say(err); return }
           root.localQueue = r.queue || root.localQueue
+          if (r.fresh === true) { root.localIndex = -1; root.connectMpv() }
           root.say(mode === "next" ? "notice.playingNext" : "notice.added")
           root.saveServerSoon()
         })
@@ -1053,6 +1065,12 @@ Item {
   // fetched ahead, so showing it again is instant.
 
   property bool videosEnabled: true
+  // Where a video comes from: "download" (whole, before it plays), "both"
+  // (a watched episode's sound streams at once while its picture
+  // downloads; a song's video downloads, its sound being Octo's anyway) or
+  // "stream" (nothing downloaded: the picture streams in a window).
+  property string videoSource: "both"
+  readonly property string episodeSource: videoSource === "download" ? "file" : "stream"
   property int videoHeight: 480
   property int videoKeep: 60
   property bool videoHidden: false
@@ -1060,6 +1078,7 @@ Item {
   function applySettings(s) {
     s = s || {}
     videosEnabled = s.videos !== false
+    videoSource = ["download", "both", "stream"].indexOf(s.videoSource) >= 0 ? s.videoSource : "both"
     var h = parseInt(s.videoHeight, 10)
     videoHeight = h > 0 ? Model.clamp(h, 144, 2160) : 480
     var k = parseInt(s.videoKeep, 10)
@@ -1075,8 +1094,11 @@ Item {
     // An episode is never looked up here: only watchEpisode() does, when
     // asked. This finds the video it downloaded.
     if (Model.isEpisode(track)) {
+      // Its picture: with the sound when that is the file playing, alone
+      // when the sound streams.
       request("episodevideo", { id: track.id, title: track.title, show: track.show || track.artist || "",
-                                duration: Math.round(track.duration || 0), height: videoHeight }, cb)
+                                duration: Math.round(track.duration || 0), height: videoHeight,
+                                fetch: track.source === "stream" ? "v" : "av" }, cb)
       return
     }
     var args = { artist: track.artist || "", title: track.title || "", id: track.id || "",
@@ -1117,7 +1139,7 @@ Item {
   }
 
   LazyLoader {
-    active: root.videoPinned && root.videosEnabled
+    active: root.videoPinned && root.videosEnabled && root.videoSource !== "stream"
     source: Qt.resolvedUrl("components/PinnedVideo.qml")
     onItemChanged: if (item) item.octo = root
   }

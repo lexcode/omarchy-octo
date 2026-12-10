@@ -22,7 +22,7 @@ Item {
   readonly property bool episode: Model.isEpisode(track)
   // An episode's video changes when another is picked for it.
   readonly property string trackKey: !track ? ""
-    : episode ? String(track.id) + "\u001f" + (octo ? octo.episodeVideoRevision : 0)
+    : episode ? String(track.id) + "\u001f" + (track.source || "") + "\u001f" + (octo ? octo.episodeVideoRevision : 0)
     : String(track.artist || "") + "\u001f" + String(track.title || "")
   readonly property int trackLength: Math.round(octo && octo.duration > 0 ? octo.duration
                                                 : track && track.duration > 0 ? track.duration : 0)

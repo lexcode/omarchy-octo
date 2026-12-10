@@ -688,7 +688,7 @@ class MixedQueue(unittest.TestCase):
             self.assertTrue(lines[2].startswith("https://m.example/rest/stream.view?"))
             self.assertEqual(lines[3], "#EXTINF:60,Show - Ep  one")
             self.assertEqual(lines[4], self.EP["url"])
-            self.assertEqual(mpv.call_args_list[1][0][0], ["playlist-play-index", 1])
+            self.assertIn(mock.call(["playlist-play-index", 1]), mpv.call_args_list)
             # A shell reload gets both back.
             self.assertEqual([q["type"] for q in octo.cmd_localqueue({})["queue"]], ["song", "episode"])
 
@@ -737,10 +737,11 @@ class EpisodeVideo(unittest.TestCase):
         self.addCleanup(env.stop)
         self.fetched = []
 
-        def fetch(video_id, height):
-            self.fetched.append(video_id)
-            path = os.path.join(octo.episode_video_dir(), video_id + ".mp4")
-            open(path, "wb").close()
+        def fetch(video_id, height, kind="av"):
+            path = os.path.join(octo.episode_video_dir(), octo.VIDEO_FILES[kind] % video_id)
+            if not os.path.exists(path):                        # as the real one: once
+                self.fetched.append((video_id, kind))
+                open(path, "wb").close()
             return path
         for name, fake in [("yt_search", lambda q, *a: list(self.FOUND)), ("fetch_episode_video", fetch)]:
             p = mock.patch.object(octo, name, side_effect=fake)
@@ -763,10 +764,15 @@ class EpisodeVideo(unittest.TestCase):
         r = self.watch()
         self.assertTrue(r["found"])
         self.assertEqual((r["videoId"], r["channel"], r["videoDuration"]), ("Aaaaaaaaa01", "Byte Talk", 3029))
-        self.assertTrue(r["path"].endswith("/episode-videos/Aaaaaaaaa01.mp4"))
+        self.assertTrue(r["path"].endswith("/episode-videos/Aaaaaaaaa01.av.mp4"))
         # Found once: the next ask is the file on disk, nothing searched or fetched.
         self.watch()
-        self.assertEqual(self.fetched, ["Aaaaaaaaa01"])
+        self.assertEqual(self.fetched, [("Aaaaaaaaa01", "av")])
+        octo.yt_search.reset_mock()
+        # To stream, nothing is downloaded; for the panel, the picture alone.
+        self.assertNotIn("path", self.watch(fetch="none"))
+        self.assertTrue(self.watch(fetch="v")["path"].endswith("/Aaaaaaaaa01.v.mp4"))
+        self.assertEqual(octo.yt_search.call_count, 0)
 
     def test_another_video_then_none_left(self):
         self.assertEqual(self.watch()["videoId"], "Aaaaaaaaa01")
@@ -780,20 +786,64 @@ class EpisodeVideo(unittest.TestCase):
         q = octo.queue_arg({"songs": [{"type": "episode", "id": self.EID, "title": "Ep", "video": True,
                                        "url": "https://cdn.example.invalid/e.mp3"}]})
         self.assertTrue(q[0]["video"])
+        self.assertTrue(octo.stream_url(None, q[0]).endswith("/Aaaaaaaaa03.av.mp4"))
         self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa01")   # starts over
 
     def test_mpv_plays_the_file_only_once_it_is_there(self):
         ep = {"type": "episode", "id": self.EID, "title": "Ep", "url": "https://cdn.example.invalid/e.mp3",
               "duration": 3028, "video": True, "path": "/etc/passwd"}
         q = octo.queue_arg({"songs": [ep]})
-        self.assertNotIn("video", q[0])                       # nothing downloaded yet
+        self.assertNotIn("video", q[0])                       # nothing found yet
         self.assertEqual(octo.stream_url(None, q[0]), ep["url"])
+        self.watch(fetch="none")
+        # Found but not downloaded: streamed, or, as a file, the feed's audio.
+        q = octo.queue_arg({"songs": [dict(ep, source="stream")]})
+        self.assertEqual((q[0]["video"], q[0]["source"], q[0]["videoDuration"]), (True, "stream", 3029))
+        self.assertEqual(octo.stream_url(None, q[0]), "ytdl://https://www.youtube.com/watch?v=Aaaaaaaaa01")
+        self.assertNotIn("video", octo.queue_arg({"songs": [ep]})[0])
+        # The picture alone is no sound to play.
+        self.watch(fetch="v")
+        self.assertNotIn("video", octo.queue_arg({"songs": [ep]})[0])
         self.watch()
         q = octo.queue_arg({"songs": [ep]})
-        self.assertEqual((q[0]["video"], q[0]["videoDuration"]), (True, 3029))
+        self.assertEqual((q[0]["video"], q[0]["source"]), (True, "file"))
         self.assertNotIn("path", q[0])
-        self.assertTrue(octo.stream_url(None, q[0]).endswith("/episode-videos/Aaaaaaaaa01.mp4"))
+        self.assertTrue(octo.stream_url(None, q[0]).endswith("/episode-videos/Aaaaaaaaa01.av.mp4"))
         self.assertEqual(octo.stream_url(None, dict(q[0], video=False)), ep["url"])
+        # A source it doesn't know is the file's; an address is never taken from the shell.
+        q = octo.queue_arg({"songs": [dict(ep, source="ytdl://https://evil.example.invalid/")]})
+        self.assertEqual(q[0]["source"], "file")
+
+    def test_a_line_in_the_playlist_is_one_line(self):
+        ep = {"type": "episode", "id": self.EID, "title": "Ep\nytdl://https://evil.example.invalid/\r",
+              "artist": "Show\n", "url": "https://cdn.example.invalid/e.mp3"}
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertEqual(len(octo.entry_line(q[0]).splitlines()), 1)
+
+    def test_only_an_mpv_that_streams_gets_a_stream(self):
+        self.watch(fetch="none")
+        ep = {"type": "episode", "id": self.EID, "title": "Ep", "url": "https://cdn.example.invalid/e.mp3",
+              "video": True, "source": "stream"}
+        q = octo.queue_arg({"songs": [ep]})
+        alive = [True]
+        sent = []
+
+        def command(cmd, timeout=2.0):
+            sent.append(cmd)
+            if cmd == ["get_property", "ytdl"]:
+                return {"data": False}
+            if cmd == ["quit"]:
+                alive[0] = False
+            return {"data": None}
+        with mock.patch.object(octo, "mpv_alive", side_effect=lambda: alive[0]), \
+                mock.patch.object(octo, "mpv_command", side_effect=command), \
+                mock.patch.object(octo.subprocess, "Popen") as popen:
+            popen.side_effect = lambda *a, **k: alive.__setitem__(0, True) or mock.Mock()
+            octo.start_queue(None, q, 0)
+        self.assertIn(["quit"], sent)
+        argv = popen.call_args[0][0]
+        self.assertIn("--ytdl=yes", argv)
+        self.assertIn("--script-opts=ytdl_hook-exclude=.", argv)
 
     def test_the_choice_to_watch_is_kept_with_the_progress(self):
         save = lambda **a: octo.run("episodeprogress", dict(a, id=self.EID))
