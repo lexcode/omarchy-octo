@@ -6,7 +6,7 @@ import "../OctoModel.js" as Model
 
 // The panel's Settings, behind the gear in the tab row: music videos on or
 // off, where they come from (downloaded, streamed, or both), their quality
-// and how many stay on disk. Shown from the service's
+// and how many stay on disk, songs' and podcast episodes'. Shown from the service's
 // values (what is in effect); a change is handed to the panel, which writes
 // it to the widget's entry in shell.json.
 Item {
@@ -28,13 +28,79 @@ Item {
   readonly property string source: octo ? octo.videoSource : "both"
   readonly property var sources: ["download", "both", "stream"]
   readonly property var heights: [360, 480, 720, 1080]
-  readonly property int keepStep: 10
+  readonly property int episodeKeep: octo ? octo.episodeVideoKeep : 1
   // A 480p video is about 10 MB; the size grows with the lines.
   readonly property real mbPerVideo: 10 * Math.pow(quality / 480, 1.6)
+  // An hour-long episode's picture is about 170 MB at 480p.
+  readonly property real mbPerEpisode: 170 * Math.pow(quality / 480, 1.6)
 
-  function setKeep(n) {
-    var next = Model.clamp(n, 10, 500)
-    if (next !== keep) changeRequested({ videoKeep: next })
+  // A count kept on disk, moved by `step` between `low` and `high`.
+  component Stepper: Column {
+    id: stepper
+    property string label
+    property string hint
+    property int value
+    property int step
+    property int low
+    property int high
+    signal picked(int n)
+
+    function move(n) {
+      var next = Model.clamp(n, low, high)
+      if (next !== value) picked(next)
+    }
+
+    width: parent.width
+    spacing: Style.space(6)
+    opacity: root.videos ? 1 : 0.45
+    enabled: root.videos
+
+    Text {
+      textFormat: Text.PlainText
+      text: stepper.label
+      color: root.foreground
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+    }
+    Row {
+      spacing: Style.space(6)
+      Button {
+        iconText: "\u{F0374}"
+        tooltipText: "−" + stepper.step
+        foreground: root.foreground
+        bordered: true
+        enabled: stepper.value > stepper.low
+        onClicked: stepper.move(Math.ceil(stepper.value / stepper.step) * stepper.step - stepper.step)
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(44)
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        text: String(stepper.value)
+        color: root.foreground
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.bold: true
+      }
+      Button {
+        iconText: "\u{F0415}"
+        tooltipText: "+" + stepper.step
+        foreground: root.foreground
+        bordered: true
+        enabled: stepper.value < stepper.high
+        onClicked: stepper.move(Math.floor(stepper.value / stepper.step) * stepper.step + stepper.step)
+      }
+    }
+    Text {
+      width: parent.width
+      wrapMode: Text.WordWrap
+      textFormat: Text.PlainText
+      text: stepper.hint
+      color: root.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
   }
 
   Flickable {
@@ -144,60 +210,24 @@ Item {
         }
       }
 
-      // Kept on disk
-      Column {
-        width: parent.width
-        spacing: Style.space(6)
-        opacity: root.videos ? 1 : 0.45
-        enabled: root.videos
-
-        Text {
-          textFormat: Text.PlainText
-          text: root.t("settings.keep")
-          color: root.foreground
-          font.family: Style.font.family
-          font.pixelSize: Style.font.subtitle
-        }
-        Row {
-          spacing: Style.space(6)
-          Button {
-            iconText: "\u{F0374}"
-            tooltipText: "−" + root.keepStep
-            foreground: root.foreground
-            bordered: true
-            enabled: root.keep > 10
-            onClicked: root.setKeep(Math.ceil(root.keep / root.keepStep) * root.keepStep - root.keepStep)
-          }
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(44)
-            horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            text: String(root.keep)
-            color: root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            font.bold: true
-          }
-          Button {
-            iconText: "\u{F0415}"
-            tooltipText: "+" + root.keepStep
-            foreground: root.foreground
-            bordered: true
-            enabled: root.keep < 500
-            onClicked: root.setKeep(Math.floor(root.keep / root.keepStep) * root.keepStep + root.keepStep)
-          }
-        }
-        Text {
-          width: parent.width
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-          text: root.t("settings.keepHint")
-                .arg(Commons.I18n.formatNumber(root.keep * root.mbPerVideo / 1000, 1))
-          color: root.muted
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-        }
+      // Kept on disk: songs' videos, then episodes' (much bigger)
+      Stepper {
+        label: root.t("settings.keep")
+        hint: root.t("settings.keepHint").arg(Commons.I18n.formatNumber(root.keep * root.mbPerVideo / 1000, 1))
+        value: root.keep
+        step: 10
+        low: 10
+        high: 500
+        onPicked: n => root.changeRequested({ videoKeep: n })
+      }
+      Stepper {
+        label: root.t("settings.episodeKeep")
+        hint: root.t("settings.episodeKeepHint").arg(Commons.I18n.formatNumber(root.episodeKeep * root.mbPerEpisode / 1000, 1))
+        value: root.episodeKeep
+        step: 1
+        low: 1
+        high: 20
+        onPicked: n => root.changeRequested({ episodeVideoKeep: n })
       }
     }
   }

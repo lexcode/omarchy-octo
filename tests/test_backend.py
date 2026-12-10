@@ -758,9 +758,11 @@ class EpisodeVideo(unittest.TestCase):
                                            "XDG_RUNTIME_DIR": os.path.join(d, "run")})
         env.start()
         self.addCleanup(env.stop)
-        self.fetched = []
+        self.fetched, self.kept = [], []
+        self.real_fetch = octo.fetch_episode_video
 
-        def fetch(video_id, height, kind="av"):
+        def fetch(video_id, height, kind="av", keep=octo.EPISODE_VIDEO_KEEP):
+            self.kept.append(keep)
             path = os.path.join(octo.episode_video_dir(), octo.VIDEO_FILES[kind] % video_id)
             if not os.path.exists(path):                        # as the real one: once
                 self.fetched.append((video_id, kind))
@@ -796,6 +798,23 @@ class EpisodeVideo(unittest.TestCase):
         self.assertNotIn("path", self.watch(fetch="none"))
         self.assertTrue(self.watch(fetch="v")["path"].endswith("/Aaaaaaaaa01.v.mp4"))
         self.assertEqual(octo.yt_search.call_count, 0)
+
+    def test_one_episode_video_is_kept_unless_the_settings_say_more(self):
+        for extra in ({}, {"keep": 3}, {"keep": 99}, {"keep": "x"}):
+            self.watch(fetch="v", **extra)
+        self.assertEqual(self.kept, [1, 3, 20, 1])
+        folder = octo.episode_video_dir()
+
+        def download(args, **kw):
+            open(args[args.index("-o") + 1].replace("%(ext)s", "mp4"), "wb").close()
+        with mock.patch.object(octo, "ytdlp", side_effect=download):
+            for n, vid in enumerate(["Aaaaaaaaa11", "Aaaaaaaaa12", "Aaaaaaaaa13"]):
+                self.real_fetch(vid, 480, "v")
+                os.utime(os.path.join(folder, vid + ".v.mp4"), (n + 1000, n + 1000))
+            self.assertEqual(sorted(n for n in os.listdir(folder) if n.endswith(".mp4")), ["Aaaaaaaaa13.v.mp4"])
+            self.real_fetch("Aaaaaaaaa14", 480, "av", keep=2)
+            self.assertEqual(sorted(n for n in os.listdir(folder) if n.endswith(".mp4")),
+                             ["Aaaaaaaaa13.v.mp4", "Aaaaaaaaa14.av.mp4"])
 
     def test_another_video_then_none_left(self):
         self.assertEqual(self.watch()["videoId"], "Aaaaaaaaa01")

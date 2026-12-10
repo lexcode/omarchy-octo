@@ -120,10 +120,10 @@ The widget looks for the song's own video on YouTube Music and plays it above th
 
 ![The Settings section: music videos on, 360p quality, 30 videos kept on disk](preview-settings.png)
 
-The gear at the end of the panel's tabs opens Settings: music videos on or off, where they come from, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
+The gear at the end of the panel's tabs opens Settings: music videos on or off, where they come from, their quality, and how many stay on disk, songs' and podcast episodes' apart. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
 
 ```json
-{ "id": "lexcode.octo", "videos": false, "videoSource": "both", "videoHeight": 720, "videoKeep": 60 }
+{ "id": "lexcode.octo", "videos": false, "videoSource": "both", "videoHeight": 720, "videoKeep": 60, "episodeVideoKeep": 1 }
 ```
 
 | Key | Default | |
@@ -132,6 +132,7 @@ The gear at the end of the panel's tabs opens Settings: music videos on or off, 
 | `videoSource` | `both` | Where videos come from. `download`: downloaded before they play; a watched podcast episode waits for its whole video. `both`: a watched episode's sound streams from YouTube at once while its picture downloads for Now; songs' videos download as with `download`, their sound being Octo's anyway. `stream`: nothing is downloaded; the video streams in a window of its own, floating over the others in the pinned video's corner, and a watched episode's sound streams too. A song's streamed video is still lined up with it (its sound is fetched for that and dropped) but can't be checked to be more than a still cover. A change applies to what plays next. |
 | `videoHeight` | `480` | 240 to 1080. A video already downloaded at another quality is downloaded again at the new one when it plays next. |
 | `videoKeep` | `60` | 5 to 500, the ones played most recently. |
+| `episodeVideoKeep` | `1` | 1 to 20, the podcast episodes watched most recently. An hour-long one is about 170 MB at 480p. |
 
 What leaves the computer: the artist and title, to YouTube Music, and the downloads or streams from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk (streamed, a few seconds each time).
 
@@ -161,7 +162,7 @@ What leaves the computer: requests to each show's feed host, for its feed, artwo
 
 What leaves the computer for **Watch video**: the show's name and the episode's title, searched on YouTube, and the stream or download of the video found, all with `yt-dlp`.
 
-On disk: your podcasts in `~/.config/omarchy-octo/podcasts.json` and where you are in each episode in `~/.config/omarchy-octo/podcast-progress.json` (both mode 600); read feeds in `~/.cache/omarchy-octo/podcasts/`, and artwork with the covers. Episode videos are in `~/.cache/omarchy-octo/episode-videos/` (at 480p, about 170 MB an hour for the picture alone, more with the sound), only the 3 most recent, and which video each episode has in `episode-videos.json`.
+On disk: your podcasts in `~/.config/omarchy-octo/podcasts.json` and where you are in each episode in `~/.config/omarchy-octo/podcast-progress.json` (both mode 600); read feeds in `~/.cache/omarchy-octo/podcasts/`, and artwork with the covers. Episode videos are in `~/.cache/omarchy-octo/episode-videos/` (at 480p, about 170 MB an hour for the picture alone, more with the sound), only the most recent (`episodeVideoKeep`), and which video each episode has in `episode-videos.json`.
 
 ## Keybindings and scripts
 

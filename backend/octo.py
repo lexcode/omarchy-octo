@@ -1999,9 +1999,9 @@ def cmd_episodeprogress(args):
 #   both      mpv streams its sound from YouTube at once, while the picture
 #             alone is downloaded for the panel;
 #   stream    mpv streams its sound, and the picture streams in a window.
-# Hour-long files are big: only the last few are kept.
+# Hour-long files are big: one is kept unless the settings say more.
 
-EPISODE_VIDEO_KEEP = 3        # episode videos kept on disk, the oldest played go first
+EPISODE_VIDEO_KEEP = 1        # episode videos kept on disk (the setting), the oldest played go first
 EPISODE_VIDEO_TRIES = 8       # search results looked at
 EPISODE_VIDEO_SPAN = 0.25     # how far the video's length may be from the episode's
 EPISODE_VIDEO_TIMEOUT = 1800  # seconds a download may take
@@ -2097,7 +2097,7 @@ def yt_search(query, count=EPISODE_VIDEO_TRIES):
     return found
 
 
-def fetch_episode_video(video_id, height, kind="av"):
+def fetch_episode_video(video_id, height, kind="av", keep=EPISODE_VIDEO_KEEP):
     """The video, with its sound ("av") or without ("v"), as one mp4 in the
     episode videos folder."""
     folder = episode_video_dir()
@@ -2117,7 +2117,7 @@ def fetch_episode_video(video_id, height, kind="av"):
                 raise Fail("video unplayable")
             os.replace(os.path.join(tmp, got[0]), path)
     os.utime(path, None)
-    prune_videos(folder, EPISODE_VIDEO_KEEP)
+    prune_videos(folder, keep)
     return path
 
 
@@ -2133,6 +2133,7 @@ def cmd_episodevideo(args):
     title, show = text(args.get("title"), 300), text(args.get("show"), 300)
     duration = number(args.get("duration"), 0, 48 * 3600)
     height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    keep = setting_number(args.get("keep"), EPISODE_VIDEO_KEEP, 1, 20)
     refresh = bool(args.get("refresh"))
     fetch = args.get("fetch") if args.get("fetch") in ("av", "v", "none") else "av"
     private_dir(cache_dir())
@@ -2141,7 +2142,7 @@ def cmd_episodevideo(args):
     def answer(hit):
         if fetch == "none":
             return hit
-        path = fetch_episode_video(hit["videoId"], height, fetch)
+        path = fetch_episode_video(hit["videoId"], height, fetch, keep)
         return dict(hit, path=path)
 
     with song_lock(eid):

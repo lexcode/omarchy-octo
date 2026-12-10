@@ -476,7 +476,7 @@ Item {
     say("notice.fetchingVideo")
     // Downloaded whole first (minutes), or found only: its sound streams.
     request("episodevideo", { id: id, title: item.title || "", show: item.show || item.artist || "",
-                              duration: Math.round(item.duration || 0), height: videoHeight, refresh: refresh === true,
+                              duration: Math.round(item.duration || 0), height: videoHeight, keep: episodeVideoKeep, refresh: refresh === true,
                               fetch: episodeSource === "file" ? "av" : "none" },
       function(ok, r, err) {
         root.episodeVideoBusy = ""
@@ -1073,6 +1073,7 @@ Item {
   readonly property string episodeSource: videoSource === "download" ? "file" : "stream"
   property int videoHeight: 480
   property int videoKeep: 60
+  property int episodeVideoKeep: 1    // hour-long videos: few kept
   property bool videoHidden: false
 
   function applySettings(s) {
@@ -1083,6 +1084,8 @@ Item {
     videoHeight = h > 0 ? Model.clamp(h, 144, 2160) : 480
     var k = parseInt(s.videoKeep, 10)
     videoKeep = k > 0 ? Model.clamp(k, 5, 1000) : 60
+    var e = parseInt(s.episodeVideoKeep, 10)
+    episodeVideoKeep = e > 0 ? Model.clamp(e, 1, 20) : 1
   }
 
   // cb(ok, result, error). `extra.refresh` turns the clip down for the next.
@@ -1097,7 +1100,7 @@ Item {
       // Its picture: with the sound when that is the file playing, alone
       // when the sound streams.
       request("episodevideo", { id: track.id, title: track.title, show: track.show || track.artist || "",
-                                duration: Math.round(track.duration || 0), height: videoHeight,
+                                duration: Math.round(track.duration || 0), height: videoHeight, keep: episodeVideoKeep,
                                 fetch: videoSource === "stream" ? "none" : track.source === "stream" ? "v" : "av" }, cb)
       return
     }

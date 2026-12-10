@@ -99,6 +99,8 @@
   "settings.qualityHint": "Sharper is bigger: 1080p is about four times 480p. A video already on disk is downloaded again at the new quality when it next plays.",
   "settings.keep": "Videos kept on disk",
   "settings.keepHint": "The ones played most recently, about %1 GB at this quality; older ones are deleted.",
+  "settings.episodeKeep": "Podcast videos kept on disk",
+  "settings.episodeKeepHint": "The episodes watched most recently, about %1 GB for hour-long ones at this quality. Nothing is kept when streaming.",
   "video.looking": "Looking for the official video…",
   "video.loading": "Loading the episode's video…",
   "video.pictureLoading": "Downloading the picture. The sound is already playing…",
