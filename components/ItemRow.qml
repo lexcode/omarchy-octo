@@ -5,7 +5,9 @@ import qs.Ui
 import "../OctoModel.js" as Model
 
 // One row of any list: a song, album, artist, playlist, station, chart,
-// genre, download or an action. Title and subtitle come from the server:
+// genre, download, podcast, podcast episode or an action. An episode shows
+// its date (and show) and how far it was listened to: a check once played,
+// the time left while under way. Title and subtitle come from the server:
 // plain text only. Songs and albums Octo found online carry a globe.
 Item {
   id: root
@@ -34,9 +36,23 @@ Item {
   readonly property string glyph: item && item.glyph ? String(item.glyph)
     : type === "playlist" && item.octo ? "\u{F0DF2}" : (Model.GLYPHS[type] || Model.GLYPHS.song)
 
+  // An episode's place: { position, played }, saved since or as listed.
+  readonly property var episode: type === "episode" && octo ? (octo.episodeRevision, octo.episodeState(item)) : null
+  readonly property bool episodeStarted: !!episode && !episode.played && episode.position >= 5
+
+  function day(seconds) {
+    return seconds > 0 ? new Date(seconds * 1000).toLocaleDateString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat) : ""
+  }
+
   readonly property string subtitle: {
     var it = item
     if (!it) return ""
+    if (type === "episode") return [day(it.date), hideAlbum ? "" : it.show].filter(function(x) { return !!x }).join(" · ")
+    if (type === "podcast") {
+      if (it.error) return t("podcast.broken")
+      var count = it.count > 0 && tr ? tr.tn("count.episodes", it.count).arg(n(it.count)) : ""
+      return [it.author, count].filter(function(x) { return !!x }).join(" · ")
+    }
     if (it.subtitle && type !== "song") return String(it.subtitle)
     if (type === "song") return (hideAlbum ? [it.artist] : [it.artist, it.album]).filter(function(x) { return !!x }).join(" · ")
     if (type === "album") return [it.artist, it.year > 0 ? String(it.year) : ""].filter(function(x) { return !!x }).join(" · ")
@@ -53,7 +69,13 @@ Item {
     return ""
   }
 
-  readonly property string detail: item && type === "song" && item.duration > 0 ? Model.formatTime(item.duration) : ""
+  readonly property string detail: {
+    if (!item) return ""
+    if (episodeStarted)
+      return item.duration > episode.position ? t("episode.left").arg(Model.formatTime(item.duration - episode.position))
+        : Model.formatTime(episode.position)
+    return (type === "song" || type === "episode") && item.duration > 0 ? Model.formatTime(item.duration) : ""
+  }
 
   implicitHeight: Style.space(44)
   width: parent ? parent.width : 0
@@ -131,10 +153,12 @@ Item {
       // online, a check once you keep it.
       readonly property bool outside: !!root.item && root.item.external === true
       readonly property bool starred: !!root.octo && (root.octo.starRevision, root.octo.isStarred(root.item))
-      visible: (root.type === "song" && starred) || ((root.type === "song" || root.type === "album") && outside)
+      // A check on an episode played.
+      readonly property bool played: !!root.episode && root.episode.played
+      visible: (root.type === "song" && starred) || ((root.type === "song" || root.type === "album") && outside) || played
       textFormat: Text.PlainText
-      text: outside ? (starred ? "\u{F012C}" : "\u{F059F}") : "\u{F02D1}"
-      color: Commons.Color.accent
+      text: played ? "\u{F05E0}" : outside ? (starred ? "\u{F012C}" : "\u{F059F}") : "\u{F02D1}"
+      color: played ? root.muted : Commons.Color.accent
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
     }
@@ -144,7 +168,7 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: root.detail
-      color: root.muted
+      color: root.episodeStarted ? Commons.Color.accent : root.muted
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
     }

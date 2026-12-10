@@ -32,7 +32,10 @@ private playlist file or over the private socket, never on a command line.
 """
 
 import array
+import datetime
+import email.utils
 import hashlib
+import html
 import json
 import math
 import operator
@@ -49,6 +52,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 CLIENT = "omarchy-octo"
@@ -345,12 +349,25 @@ class SameServer(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SameServer)
 
 
-def fetch(url, limit, headers=None):
+class WebOnly(urllib.request.HTTPRedirectHandler):
+    """Podcast feeds and their images move between hosts (feed proxies,
+    CDNs) and carry no token: any redirect is followed, but only to http(s)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise Fail("feed unreachable")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+WEB_OPENER = urllib.request.build_opener(WebOnly)
+
+
+def fetch(url, limit, headers=None, opener=None):
     hdrs = {"User-Agent": CLIENT}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, headers=hdrs)
     try:
-        with OPENER.open(req, timeout=TIMEOUT) as resp:
+        with (opener or OPENER).open(req, timeout=TIMEOUT) as resp:
             data = resp.read(limit + 1)
             ctype = resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
@@ -381,12 +398,13 @@ def call(cfg, endpoint, **params):
 # --- mpv ---------------------------------------------------------------------
 
 
-def mpv_command(command, timeout=2.0):
-    """Send one command to the running mpv; None when no mpv answers."""
+def mpv_command(command, timeout=2.0, path=None):
+    """Send one command to the running mpv (the player, or the one at
+    `path`); its answer, or None when no mpv answers."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
-        s.connect(socket_path())
+        s.connect(path or socket_path())
         s.sendall((json.dumps({"command": command, "request_id": 1}) + "\n").encode())
         buf = b""
         deadline = time.monotonic() + timeout
@@ -414,6 +432,12 @@ def mpv_alive():
     return os.path.exists(socket_path()) and mpv_command(["get_property", "pid"], 0.5) is not None
 
 
+def mpv_streams():
+    """Whether the running mpv can stream from YouTube (yt-dlp on)."""
+    r = mpv_command(["get_property", "ytdl"], 0.5)
+    return bool(r) and r.get("data") is True
+
+
 def write_private(path, content, binary=False):
     tmp = "%s.%d.tmp" % (path, threading.get_ident())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -425,6 +449,22 @@ def write_private(path, content, binary=False):
 def private_dir(path):
     os.makedirs(path, mode=0o700, exist_ok=True)
     os.chmod(path, 0o700)
+
+
+def stream_url(cfg, s):
+    """A song streams from Octo; a podcast episode from its own enclosure
+    URL, checked to be http(s) when it came in (episode_arg()), or from its
+    downloaded video."""
+    if s.get("type") != "episode":
+        return api_url(cfg, "stream", {"id": s["id"]})
+    # Its video, when it is to be watched: streamed, or a file the helper
+    # downloaded, found again from the episode's id, never a path or an
+    # address the shell sent.
+    video = episode_video(s["id"]) if s.get("video") else None
+    if video and s.get("source") == "stream":
+        return youtube_stream(video["videoId"])
+    path = episode_video_file(video, "av") if video else None
+    return path or s["url"]
 
 
 def entry_line(s):
@@ -444,8 +484,10 @@ def persist_queue(queue):
 
 
 def start_queue(cfg, queue, index):
+    """Plays the queue; True when that took a new mpv (the shell connects
+    to it again)."""
     with PLAYER_LOCK:
-        _start_queue(cfg, queue, index)
+        return _start_queue(cfg, queue, index)
 
 
 def _start_queue(cfg, queue, index):
@@ -457,15 +499,23 @@ def _start_queue(cfg, queue, index):
     lines = ["#EXTM3U"]
     for s in queue:
         lines.append(entry_line(s))
-        lines.append(api_url(cfg, "stream", {"id": s["id"]}))
+        lines.append(stream_url(cfg, s))
     write_private(playlist_file, "\n".join(lines) + "\n")
     persist_queue(queue)
 
+    if mpv_alive() and not mpv_streams():
+        # Started by an older helper, with yt-dlp off: it can't stream a
+        # watched episode. A new one takes over.
+        if any(s.get("source") == "stream" for s in queue):
+            mpv_command(["quit"])
+            deadline = time.monotonic() + 3
+            while mpv_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
     if mpv_alive():
         mpv_command(["loadlist", playlist_file, "replace"])
         mpv_command(["playlist-play-index", index])
         mpv_command(["set_property", "pause", False])
-        return
+        return False
 
     try:
         os.unlink(socket_path())
@@ -478,7 +528,12 @@ def _start_queue(cfg, queue, index):
             "--audio-display=no",
             "--no-terminal",
             "--idle=no",
-            "--ytdl=no",
+            # yt-dlp only for the `ytdl://` addresses the helper writes
+            # (youtube_stream): every other address is excluded, so a
+            # feed's never goes through it.
+            "--ytdl=yes",
+            "--script-opts=ytdl_hook-exclude=.",
+            "--ytdl-format=bestaudio/best",
             "--load-unsafe-playlists=no",
             "--title=Octo",
             "--input-ipc-server=" + socket_path(),
@@ -496,7 +551,7 @@ def _start_queue(cfg, queue, index):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         if mpv_alive():
-            return
+            return True
         time.sleep(0.1)
     raise Fail("mpv did not start")
 
@@ -745,7 +800,15 @@ def cmd_explore(_args, cfg):
     return {"sections": [s for s in shelves if s]}
 
 
+def not_episode(value):
+    """Episodes are the widget's own: never starred, scrobbled or kept on Octo."""
+    if is_episode_id(value):
+        raise Fail("not a song")
+    return value
+
+
 def cmd_star(args, cfg):
+    not_episode(args.get("id"))
     kind = args.get("kind") or "song"
     field = {"song": "id", "album": "albumId", "artist": "artistId"}.get(kind)
     if not field:
@@ -775,6 +838,8 @@ def cmd_lyrics(args, cfg):
 
 def cmd_cover(args, cfg):
     cid = safe_id(args.get("id"))
+    if cid.startswith(IMAGE_PREFIX):
+        return podcast_image(cid)
     size = 512 if number(args.get("size")) > 160 else 160
     folder = os.path.join(cache_dir(), "covers")
     private_dir(cache_dir())
@@ -804,7 +869,7 @@ def prune(folder, limit):
 
 
 def cmd_scrobble(args, cfg):
-    call(cfg, "scrobble", id=safe_id(args.get("id")), submission="true" if args.get("played") else "false")
+    call(cfg, "scrobble", id=safe_id(not_episode(args.get("id"))), submission="true" if args.get("played") else "false")
     return {}
 
 
@@ -826,7 +891,7 @@ def cmd_playqueue(_args, cfg):
 
 def cmd_savequeue(args, cfg):
     queue = [maybe_id(i) for i in as_list(args.get("ids"))]
-    queue = [i for i in queue if i]
+    queue = [i for i in queue if i and not is_episode_id(i)]
     index = number(args.get("index"), 0, len(queue))
     # A window around the song playing keeps the request well under URL limits.
     start = max(0, index - 50)
@@ -841,10 +906,14 @@ def cmd_savequeue(args, cfg):
 
 
 def queue_arg(args, key="songs"):
+    """The queue as the shell sent it: songs and podcast episodes, mixed."""
     queue = []
     for s in as_list(args.get(key))[:MAX_QUEUE]:
         if isinstance(s, dict):
-            fixed = song(dict(s, coverArt=s.get("cover"), isExternal=s.get("external") is True))
+            if s.get("type") == "episode":
+                fixed = episode_arg(s)
+            else:
+                fixed = song(dict(s, coverArt=s.get("cover"), isExternal=s.get("external") is True))
             if fixed:
                 queue.append(fixed)
     return queue
@@ -856,8 +925,8 @@ def cmd_play(args, cfg):
     if args.get("shuffle"):
         random.shuffle(queue)
         index = 0
-    start_queue(cfg, queue, index)
-    return {"queue": queue, "index": index}
+    fresh = start_queue(cfg, queue, index)
+    return {"queue": queue, "index": index, "fresh": fresh}
 
 
 def cmd_enqueue(args, cfg):
@@ -876,8 +945,15 @@ def _enqueue(args, cfg):
         return {"queue": adding, "index": 0, "started": True}
     index = number(args.get("index"), 0, len(queue))
     at = index + 1 if args.get("mode") == "next" else len(queue)
+    if any(s.get("source") == "stream" for s in adding) and not mpv_streams():
+        # Added to an mpv that can't stream it: the queue starts again in a
+        # new one, from the item playing (its place is lost: a rare case,
+        # only once after an update).
+        queue = queue[:at] + adding + queue[at:]
+        start_queue(cfg, queue[:MAX_QUEUE], index)
+        return {"queue": queue[:MAX_QUEUE], "index": index, "started": True, "fresh": True}
     for i, s in enumerate(adding):
-        mpv_command(["loadfile", api_url(cfg, "stream", {"id": s["id"]}), "insert-at", at + i])
+        mpv_command(["loadfile", stream_url(cfg, s), "insert-at", at + i])
     queue = queue[:at] + adding + queue[at:]
     persist_queue(queue[:MAX_QUEUE])
     return {"queue": queue[:MAX_QUEUE], "index": index, "started": False}
@@ -1242,6 +1318,9 @@ def cmd_video(args, cfg):
     height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
     keep = setting_number(args.get("keep"), VIDEO_KEEP, VIDEO_KEEP_MIN, 1000)
     refresh = bool(args.get("refresh"))
+    # Streamed (the settings' Stream): found and lined up, never downloaded,
+    # so not checked to be a moving picture either.
+    stream = args.get("stream") is True
     folder = os.path.join(cache_dir(), "videos")
     private_dir(cache_dir())
     private_dir(folder)
@@ -1249,12 +1328,28 @@ def cmd_video(args, cfg):
         path, cache = video_cache()
         hit = cache.get(key)
         valid = isinstance(hit, dict) and hit.get("v") == 2
+        if valid and not stream and hit.get("unchecked") and hit.get("found"):
+            # Found while streaming: checked now it is downloaded, and a
+            # still cover is turned down for the next best.
+            mp4 = fetch_video(folder, hit["videoId"], height)
+            if is_moving(mp4):
+                hit.pop("unchecked")
+            else:
+                os.unlink(mp4)
+                hit["rejected"] = list(hit.get("rejected") or []) + [hit["videoId"]]
+                hit["tried"] = []
+                refresh = True
         if not valid or refresh:
             skip = []
             if valid and refresh and not hit.get("exhausted"):
                 skip = list(dict.fromkeys(list(hit.get("rejected") or []) + list(hit.get("tried") or [])))
             hit = {"v": 2, "found": False, "at": time.time(), "tried": [], "rejected": skip}
             for c in find_candidates(artist, title, duration, skip):
+                if stream:
+                    hit["tried"].append(c["id"])
+                    hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["artist"],
+                               videoDuration=c["duration"], score=c["score"], unchecked=True)
+                    break
                 mp4 = fetch_video(folder, c["id"], height)
                 hit["tried"].append(c["id"])
                 if is_moving(mp4):
@@ -1275,10 +1370,94 @@ def cmd_video(args, cfg):
                     hit["offset"], hit["sure"] = 0.0, 1.0
                 elif song_id:
                     hit["offset"], hit["sure"] = line_up(cfg, song_id, hit["videoId"], vdur - duration)
-            result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0),
-                          path=fetch_video(folder, hit["videoId"], height))
+            result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0))
+            if not stream:
+                result["path"] = fetch_video(folder, hit["videoId"], height)
         save_video_hit(path, key, hit)
     return result
+
+
+# --- the video window -----------------------------------------------------------
+# With the settings' Stream, nothing is downloaded: the picture plays in an
+# mpv window of its own, streamed through yt-dlp, muted, and the shell keeps
+# it in step over its socket. A Hyprland rule, added as it opens, floats it
+# in the corner the pinned video uses, over every window, without taking
+# the focus. Keys in it do nothing: a stray Space or q would set it apart
+# from the sound.
+
+VIDEO_WINDOW_CLASS = "omarchy-octo-video"
+VIDEO_WINDOW_TITLE = "Octo video"
+VIDEO_WINDOW_SIZE = (480, 270)
+VIDEO_WINDOW_MOVE = {
+    "top-left": ("40", "(monitor_h*0.04)"),
+    "top-right": ("(monitor_w-window_w-40)", "(monitor_h*0.04)"),
+    "bottom-left": ("40", "(monitor_h-window_h-40)"),
+    "bottom-right": ("(monitor_w-window_w-40)", "(monitor_h-window_h-40)"),
+}
+
+
+def video_window_rule(corner):
+    """The window's Hyprland rule, named, so adding it again replaces it.
+    Built only from the fixed values above."""
+    x, y = VIDEO_WINDOW_MOVE.get(corner, VIDEO_WINDOW_MOVE["bottom-right"])
+    rule = ('hl.window_rule({ name = "%s", match = { class = "^%s$" }, float = true, pin = true, '
+            'size = { %d, %d }, keep_aspect_ratio = true, no_initial_focus = true, move = { "%s", "%s" } })'
+            % (VIDEO_WINDOW_CLASS, VIDEO_WINDOW_CLASS, VIDEO_WINDOW_SIZE[0], VIDEO_WINDOW_SIZE[1], x, y))
+    try:
+        subprocess.run(["hyprctl", "eval", rule], capture_output=True, timeout=5)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass                                   # not Hyprland: an ordinary window
+
+
+def video_socket_path():
+    return os.path.join(runtime_dir(), "video.sock")
+
+
+def video_window_command(command, timeout=2.0):
+    """One command to the video window's mpv: True once it did it."""
+    r = mpv_command(command, timeout, video_socket_path())
+    return bool(r) and r.get("error") == "success"
+
+
+def cmd_videowindow(args):
+    """Shows a video in the window, `start` seconds in, paused (the shell
+    starts it in step), or closes the window (`close`)."""
+    if args.get("close"):
+        video_window_command(["quit"])
+        return {}
+    url = youtube_stream(args.get("videoId"))
+    height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    start = number(args.get("start"), 0, 48 * 3600)
+    if video_window_command(["loadfile", url, "replace", -1, "start=%d,pause=yes" % start]):
+        return {"socket": video_socket_path()}
+    # A window that wouldn't load it is replaced: a new one starts with it.
+    if video_window_command(["get_property", "pid"], 0.5):
+        video_window_command(["quit"])
+        deadline = time.monotonic() + 3
+        while video_window_command(["get_property", "pid"], 0.5) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    private_dir(runtime_dir())
+    try:
+        os.unlink(video_socket_path())
+    except FileNotFoundError:
+        pass
+    video_window_rule(args.get("corner"))
+    proc = subprocess.Popen(
+        ["mpv", "--no-terminal", "--idle=yes", "--force-window=yes", "--keep-open=yes",
+         "--ytdl=yes", "--script-opts=ytdl_hook-exclude=.", "--ytdl-format=" + video_format(height) + "/b",
+         "--no-audio", "--osc=no", "--no-input-default-bindings", "--input-vo-keyboard=no",
+         "--title=" + VIDEO_WINDOW_TITLE, "--wayland-app-id=" + VIDEO_WINDOW_CLASS,
+         "--input-ipc-server=" + video_socket_path(),
+         "--start=%d" % start, "--pause=yes", url],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if os.path.exists(video_socket_path()) and video_window_command(["get_property", "pid"], 0.5):
+            return {"socket": video_socket_path()}
+        time.sleep(0.1)
+    raise Fail("mpv did not start")
 
 
 def cmd_videooffset(args, cfg):
@@ -1298,8 +1477,755 @@ def cmd_videooffset(args, cfg):
     return {"offset": offset, "sure": 1.0}
 
 
-# Commands that need no server config.
-OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue}
+# --- podcasts --------------------------------------------------------------------
+# Octo hands the Subsonic podcast endpoints to Navidrome, which answers them
+# all with 501, so podcasts live here: subscriptions are a list of feed URLs
+# beside the config, feeds are fetched straight from their hosts and read
+# here, and episodes play in the same mpv from their enclosure URL. Nothing
+# about them ever goes to Octo. Feeds are untrusted: every value is bounded,
+# URLs must be http(s), and a document with a DTD is refused.
+
+FEED_TTL = 3600              # seconds a fetched feed is used before it is fetched again
+FEED_RETRY = 600             # seconds before a feed that failed is tried again
+MAX_FEED = 16 * 1024 * 1024
+MAX_OPML = 2 * 1024 * 1024
+MAX_FEEDS = 500
+MAX_EPISODES = 300           # newest kept per show
+MAX_LATEST = 50
+MAX_URL = 2000
+MAX_PROGRESS = 5000
+PLAYED_AT = 0.95             # past this much of an episode, it counts as played
+IMAGE_PREFIX = "pimg-"
+ITUNES_SEARCH = "https://itunes.apple.com/search?"
+PODCAST_LOCK = threading.Lock()
+
+
+def podcast_file(name):
+    """Subscriptions and progress sit beside the config, not in the cache:
+    clearing the cache must not lose them."""
+    return os.path.join(os.path.dirname(config_path()), name)
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    private_dir(os.path.dirname(path))
+    write_private(path, json.dumps(data))
+
+
+def web_url(value):
+    """An http(s) URL from a feed or the listener, or "" for anything else.
+    Never truncated: a cut URL would just fail to play."""
+    s = str(value or "").strip().replace(" ", "%20")
+    if not s or len(s) > MAX_URL or any(ord(c) < 33 or ord(c) == 127 for c in s):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(s)
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return ""
+    return s
+
+
+def hashed(prefix, *parts):
+    return prefix + hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+def is_episode_id(value):
+    return str(value or "").startswith("ep-")
+
+
+def web_fetch(url, limit):
+    """fetch() for feeds, images and search: any http(s) host, with errors of
+    their own (fetch's "auth failed" and "unreachable" are about Octo)."""
+    url = web_url(url)
+    if not url:
+        raise Fail("bad feed address")
+    try:
+        return fetch(url, limit, opener=WEB_OPENER)
+    except Fail as e:
+        raise Fail("feed too large" if str(e) == "response too large" else "feed unreachable")
+
+
+def plain_text(value, limit=MAX_TEXT):
+    """Show notes come as HTML: tags dropped, entities read, spaces collapsed."""
+    s = re.sub(r"<[^>]*>", " ", str(value or "")[:20000])
+    return text(re.sub(r"\s+", " ", html.unescape(s)).strip(), limit)
+
+
+def parse_duration(value):
+    """itunes:duration: seconds, MM:SS or HH:MM:SS; 0 when unreadable."""
+    s = str(value or "").strip()
+    try:
+        parts = [float(p) for p in s.split(":")] if s else []
+        if not parts or len(parts) > 3 or any(p < 0 for p in parts):
+            return 0
+        secs = 0.0
+        for p in parts:
+            secs = secs * 60 + p
+        return number(int(secs), 0, 48 * 3600)
+    except (ValueError, OverflowError):
+        return 0
+
+
+def parse_date(value):
+    """An RSS (RFC 822) or Atom (ISO 8601) date as epoch seconds; 0 when unreadable."""
+    s = str(value or "").strip()[:80]
+    if not s:
+        return 0
+    try:
+        d = email.utils.parsedate_to_datetime(s)
+    except (TypeError, ValueError, IndexError):
+        try:
+            d = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return 0
+    try:
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=datetime.timezone.utc)
+        return number(int(d.timestamp()), 0, 2 ** 33)
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def local(tag):
+    """A tag without its namespace: RSS, Atom and the iTunes tags all read alike."""
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def child(el, name, attr=None):
+    for c in el:
+        if local(c.tag) == name and (attr is None or c.get(attr)):
+            return c
+    return None
+
+
+def child_text(el, *names):
+    for name in names:
+        c = child(el, name)
+        if c is not None and (c.text or "").strip():
+            return c.text.strip()
+    return ""
+
+
+def image_of(el):
+    """itunes:image href, then RSS <image><url>, then Atom logo or icon."""
+    c = child(el, "image", "href")
+    if c is not None:
+        return web_url(c.get("href"))
+    c = child(el, "image")
+    if c is not None:
+        return web_url(child_text(c, "url"))
+    return web_url(child_text(el, "logo", "icon"))
+
+
+def author_of(el):
+    c = child(el, "author")
+    if c is not None and child_text(c, "name"):
+        return child_text(c, "name")
+    return child_text(el, "author", "creator", "managingEditor")
+
+
+def enclosure_of(el):
+    c = child(el, "enclosure", "url")
+    if c is not None:
+        return web_url(c.get("url"))
+    for c in el:
+        if local(c.tag) == "link" and c.get("rel") == "enclosure":
+            return web_url(c.get("href"))
+    return ""
+
+
+def has_dtd(data):
+    """A DTD (entities) can only come before the first element; show notes
+    later on may quote "<!DOCTYPE html>" in CDATA, which is harmless."""
+    first = re.search(rb"<[A-Za-z_]", data)
+    return re.search(rb"<!(DOCTYPE|ENTITY)", data[:first.start()] if first else data, re.I) is not None
+
+
+def parse_feed(data, feed_url):
+    """A show and its episodes, newest first, out of an RSS or Atom feed.
+    Episodes without an http(s) enclosure are left out."""
+    if has_dtd(data):
+        raise Fail("not a podcast feed")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise Fail("not a podcast feed")
+    if local(root.tag) == "rss":
+        channel = child(root, "channel")
+        entries_tag = "item"
+    elif local(root.tag) == "feed":
+        channel, entries_tag = root, "entry"
+    else:
+        channel = None
+    if channel is None:
+        raise Fail("not a podcast feed")
+    title = text(child_text(channel, "title")) or text(urllib.parse.urlsplit(feed_url).netloc) or "Podcast"
+    show_image = image_of(channel)
+    show = {
+        "type": "podcast",
+        "id": hashed("pod-", feed_url),
+        "feed": feed_url,
+        "title": title,
+        "author": text(author_of(channel)),
+        "description": plain_text(child_text(channel, "summary", "description", "subtitle"), 600),
+        "cover": image_key(show_image),
+    }
+    episodes, seen, images = [], set(), set()
+    for el in channel:
+        if local(el.tag) != entries_tag:
+            continue
+        url = enclosure_of(el)
+        if not url:
+            continue
+        guid = child_text(el, "guid", "id") or url
+        eid = hashed("ep-", feed_url, guid)
+        if eid in seen:
+            continue
+        seen.add(eid)
+        image = image_of(el)
+        images.add(image)
+        episodes.append({
+            "type": "episode",
+            "id": eid,
+            "guid": text(guid),
+            "title": text(child_text(el, "title")) or "Episode",
+            # The show where a song has its artist: Now, the bar and mpv's
+            # playlist show it with nothing special to do.
+            "artist": title,
+            "show": title,
+            "showId": show["id"],
+            "feed": feed_url,
+            "url": url,
+            "cover": image_key(image or show_image),
+            "duration": parse_duration(child_text(el, "duration")),
+            "date": parse_date(child_text(el, "pubDate", "published", "updated", "date")),
+        })
+    episodes.sort(key=lambda e: -e["date"])
+    episodes = episodes[:MAX_EPISODES]
+    show["count"] = len(episodes)
+    images.add(show_image)
+    remember_images(images)
+    return show, episodes
+
+
+def image_key(url):
+    """Covers are fetched by id (cmd_cover): an image URL from a feed gets one,
+    kept with its URL, so the shell never fetches a feed's host itself."""
+    return hashed(IMAGE_PREFIX, url) if url else ""
+
+
+def remember_images(urls):
+    urls = [u for u in set(urls) if u]
+    if not urls:
+        return
+    path = os.path.join(cache_dir(), "podcast-images.json")
+    with PODCAST_LOCK:
+        known = read_json(path, {})
+        fresh = {image_key(u): u for u in urls if image_key(u) not in known}
+        if not fresh:
+            return
+        known.update(fresh)
+        if len(known) > 20000:
+            known = dict(list(known.items())[-10000:])
+        private_dir(cache_dir())
+        save_json(path, known)
+
+
+def podcast_image(cid):
+    url = read_json(os.path.join(cache_dir(), "podcast-images.json"), {}).get(cid)
+    folder = os.path.join(cache_dir(), "covers")
+    path = os.path.join(folder, "%s.img" % re.sub(r"[^A-Za-z0-9_-]", "_", cid))
+    if os.path.exists(path):
+        os.utime(path, None)
+        return {"path": path}
+    if not url:
+        raise Fail("no cover")
+    try:
+        data, ctype = web_fetch(url, MAX_COVER)
+    except Fail:
+        raise Fail("no cover")
+    if not ctype.startswith("image/"):
+        raise Fail("no cover")
+    private_dir(cache_dir())
+    private_dir(folder)
+    write_private(path, data, binary=True)
+    return {"path": path}
+
+
+def subscriptions():
+    feeds = read_json(podcast_file("podcasts.json"), {}).get("feeds")
+    return [u for u in (web_url(f) for f in as_list(feeds)) if u][:MAX_FEEDS]
+
+
+def save_subscriptions(feeds):
+    save_json(podcast_file("podcasts.json"), {"feeds": list(dict.fromkeys(feeds))[:MAX_FEEDS]})
+
+
+def feed_cache_path(url):
+    return os.path.join(cache_dir(), "podcasts", hashed("", url) + ".json")
+
+
+def load_feed(url, refresh=False):
+    """(show, episodes, error): from the cache within its hour, else fetched.
+    A feed that fails keeps what was read of it before, with the error, so
+    one broken feed never takes the list down."""
+    path = feed_cache_path(url)
+    cached = read_json(path, {})
+    age = time.time() - (cached.get("at") or 0)
+    if cached and not refresh and age < (FEED_RETRY if cached.get("error") else FEED_TTL):
+        return cached.get("show"), cached.get("episodes") or [], cached.get("error") or ""
+    try:
+        data, _ = web_fetch(url, MAX_FEED)
+        show, episodes = parse_feed(data, url)
+        error = ""
+    except Fail as e:
+        show, episodes, error = cached.get("show"), cached.get("episodes") or [], str(e)
+    if not show:
+        show = {"type": "podcast", "id": hashed("pod-", url), "feed": url, "cover": "", "author": "",
+                "description": "", "count": 0, "title": text(urllib.parse.urlsplit(url).netloc) or url[:80]}
+    private_dir(cache_dir())
+    private_dir(os.path.dirname(path))
+    save_json(path, {"at": time.time(), "show": show, "episodes": episodes, "error": error})
+    return show, episodes, error
+
+
+
+def with_progress(episodes):
+    """Episodes with where the listener is in each (position, played)."""
+    progress = read_json(podcast_file("podcast-progress.json"), {})
+    out = []
+    for e in episodes:
+        p = progress.get(e.get("id")) if isinstance(e, dict) else None
+        p = p if isinstance(p, dict) else {}
+        out.append(dict(e, position=float(p.get("p") or 0), played=p.get("played") is True,
+                        video=p.get("v") is True))
+    return out
+
+
+def cmd_podcasts(args):
+    """Every show subscribed to, and the newest episodes across them."""
+    feeds = subscriptions()
+    refresh = bool(args.get("refresh"))
+    with ThreadPoolExecutor(6) as pool:
+        loaded = list(pool.map(lambda u: load_feed(u, refresh), feeds))
+    shows, latest = [], []
+    for show, episodes, error in loaded:
+        shows.append(dict(show, error=error, subscribed=True))
+        latest.extend(episodes[:MAX_LATEST])
+    shows.sort(key=lambda s: str(s.get("title") or "").casefold())
+    latest.sort(key=lambda e: -(e.get("date") or 0))
+    return {"shows": shows, "latest": with_progress(latest[:MAX_LATEST])}
+
+
+def cmd_podcast(args):
+    """One show and its episodes, newest first, subscribed to or not (a
+    search result). The episodes are under "songs", as on every page."""
+    url = web_url(args.get("feed"))
+    if not url:
+        raise Fail("bad feed address")
+    show, episodes, error = load_feed(url, bool(args.get("refresh")))
+    if not episodes and error:
+        raise Fail(error)
+    return {"item": dict(show, error=error, subscribed=url in subscriptions()), "songs": with_progress(episodes)}
+
+
+def cmd_subscribe(args):
+    """Subscribes to a feed once it reads as a podcast."""
+    url = web_url(args.get("url"))
+    if not url:
+        raise Fail("bad feed address")
+    show, _, error = load_feed(url, refresh=True)
+    if error:
+        raise Fail(error)
+    with PODCAST_LOCK:
+        feeds = subscriptions()
+        if url not in feeds:
+            if len(feeds) >= MAX_FEEDS:
+                raise Fail("too many podcasts")
+            save_subscriptions(feeds + [url])
+    return {"item": dict(show, error="", subscribed=True)}
+
+
+def cmd_unsubscribe(args):
+    url = web_url(args.get("feed"))
+    with PODCAST_LOCK:
+        save_subscriptions([f for f in subscriptions() if f != url])
+    return {"subscribed": False}
+
+
+def opml_path(value, default):
+    path = os.path.expanduser(str(value or "").strip() or default)
+    if "\x00" in path or not os.path.isabs(path):
+        raise Fail("bad path")
+    return path
+
+
+def cmd_opmlimport(args):
+    """Subscribes to every feed of an OPML file. The feeds are not fetched
+    here: one that fails shows so in the list."""
+    path = opml_path(args.get("path"), "")
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_OPML + 1)
+    except OSError:
+        raise Fail("no such file")
+    if len(data) > MAX_OPML or has_dtd(data):
+        raise Fail("not an OPML file")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise Fail("not an OPML file")
+    if local(root.tag).lower() != "opml":
+        raise Fail("not an OPML file")
+    found = []
+    for el in root.iter():
+        if local(el.tag) == "outline":
+            url = web_url(el.get("xmlUrl") or el.get("xmlurl"))
+            if url:
+                found.append(url)
+    with PODCAST_LOCK:
+        feeds = subscriptions()
+        fresh = [u for u in dict.fromkeys(found) if u not in feeds]
+        added = fresh[:max(0, MAX_FEEDS - len(feeds))]
+        save_subscriptions(feeds + added)
+    return {"added": len(added), "found": len(found), "count": len(feeds) + len(added)}
+
+
+def opml_document(feeds):
+    root = ET.Element("opml", version="2.0")
+    ET.SubElement(ET.SubElement(root, "head"), "title").text = "Podcasts"
+    body = ET.SubElement(root, "body")
+    for url in feeds:
+        show = read_json(feed_cache_path(url), {}).get("show") or {}
+        title = text(show.get("title")) or url
+        ET.SubElement(body, "outline", type="rss", text=title, title=title, xmlUrl=url)
+    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
+
+
+def cmd_opmlexport(args):
+    """Writes the subscriptions to an OPML file, ~/podcasts.opml unless told."""
+    path = opml_path(args.get("path"), "~/podcasts.opml")
+    feeds = subscriptions()
+    if not feeds:
+        raise Fail("no podcasts")
+    try:
+        write_private(path, opml_document(feeds))
+    except OSError:
+        raise Fail("cannot write there")
+    return {"path": path, "count": len(feeds)}
+
+
+def cmd_podcastsearch(args):
+    """Podcasts by name, from Apple's directory (no key needed)."""
+    q = text(args.get("q"), 120).strip()
+    if not q:
+        return {"items": []}
+    url = ITUNES_SEARCH + urllib.parse.urlencode({"media": "podcast", "entity": "podcast", "term": q, "limit": 25})
+    try:
+        data, _ = web_fetch(url, MAX_RESPONSE)
+        found = json.loads(data.decode("utf-8")).get("results")
+    except (Fail, ValueError, UnicodeDecodeError, AttributeError):
+        raise Fail("podcast search failed")
+    feeds = set(subscriptions())
+    result, images = [], []
+    for r in as_list(found):
+        feed = web_url(r.get("feedUrl")) if isinstance(r, dict) else ""
+        if not feed:
+            continue
+        image = web_url(r.get("artworkUrl600") or r.get("artworkUrl100"))
+        images.append(image)
+        result.append({"type": "podcast", "id": hashed("pod-", feed), "feed": feed,
+                       "title": text(r.get("collectionName") or r.get("trackName")) or "Podcast",
+                       "author": text(r.get("artistName")), "cover": image_key(image),
+                       "count": number(r.get("trackCount"), 0, 100000), "subscribed": feed in feeds})
+    remember_images(images)
+    return {"items": result[:25]}
+
+
+def cmd_episodeprogress(args):
+    """Saves where the listener is in an episode, or marks it played or not.
+    Local only. Past 95% it counts as played; marked unplayed, it starts over."""
+    eid = maybe_id(args.get("id"))
+    if not is_episode_id(eid):
+        raise Fail("bad id")
+    with PODCAST_LOCK:
+        path = podcast_file("podcast-progress.json")
+        progress = read_json(path, {})
+        old = progress.get(eid) if isinstance(progress.get(eid), dict) else {}
+        duration = number(args.get("duration"), 0, 48 * 3600) or number(old.get("d"), 0, 48 * 3600)
+        if "played" in args:
+            played, position = args.get("played") is True, 0.0
+        elif "video" in args and "position" not in args:
+            played, position = old.get("played") is True, float(old.get("p") or 0)
+        else:
+            try:
+                position = float(args.get("position"))
+            except (TypeError, ValueError):
+                raise Fail("no position")
+            if not math.isfinite(position):
+                raise Fail("no position")
+            position = max(0.0, min(position, 48 * 3600.0))
+            played = old.get("played") is True or (duration > 0 and position >= PLAYED_AT * duration)
+        progress.pop(eid, None)
+        video = args.get("video") is True if "video" in args else old.get("v") is True
+        progress[eid] = {"p": round(position, 1), "d": duration, "played": played, "at": int(time.time())}
+        if video:
+            progress[eid]["v"] = True
+        if len(progress) > MAX_PROGRESS:
+            progress = dict(sorted(progress.items(), key=lambda kv: (kv[1] or {}).get("at", 0))[-MAX_PROGRESS:])
+        save_json(path, progress)
+    return {"id": eid, "position": round(position, 1), "played": played, "video": video}
+
+
+# --- episode videos ----------------------------------------------------------
+# Many shows put each episode on YouTube too. Asked for one ("Watch video"),
+# the helper searches YouTube for the episode's title and keeps the upload of
+# a channel named like the show, about as long as the episode. Its sound then
+# plays in mpv instead of the feed's audio (ads differ between the two, so
+# one can't be kept in step with the other), and the panel shows its picture.
+# How depends on the settings' video source:
+#   download  the video is downloaded whole, picture and sound (minutes),
+#             then mpv plays that file;
+#   both      mpv streams its sound from YouTube at once, while the picture
+#             alone is downloaded for the panel;
+#   stream    mpv streams its sound, and the picture streams in a window.
+# Hour-long files are big: one is kept unless the settings say more.
+
+EPISODE_VIDEO_KEEP = 1        # episode videos kept on disk (the setting), the oldest played go first
+EPISODE_VIDEO_TRIES = 8       # search results looked at
+EPISODE_VIDEO_SPAN = 0.25     # how far the video's length may be from the episode's
+EPISODE_VIDEO_TIMEOUT = 1800  # seconds a download may take
+
+
+def episode_video_index():
+    return os.path.join(cache_dir(), "episode-videos.json")
+
+
+def episode_video_dir():
+    return os.path.join(cache_dir(), "episode-videos")
+
+
+# What an episode's video is downloaded as: picture and sound (mpv plays
+# it), or the picture alone (the panel shows it while the sound streams).
+VIDEO_FILES = {"av": "%s.av.mp4", "v": "%s.v.mp4"}
+
+
+def episode_video(eid):
+    """What was found for the episode: its video's id, title and length."""
+    hit = read_json(episode_video_index(), {}).get(eid)
+    if not isinstance(hit, dict) or not hit.get("found") or not VIDEO_ID.match(str(hit.get("videoId") or "")):
+        return None
+    # Its sound is the one playing: in step by nature, nothing to line up.
+    return dict(hit, offset=0.0, sure=1.0)
+
+
+def episode_video_file(hit, kind):
+    """The video's file of that kind, if it is on disk."""
+    path = os.path.join(episode_video_dir(), VIDEO_FILES[kind] % hit["videoId"])
+    return path if os.path.isfile(path) else None
+
+
+def youtube_stream(video_id):
+    """What mpv streams a video's sound from. Only `ytdl://` addresses go
+    through yt-dlp in mpv (start_queue), and only the helper writes them,
+    from an id it checked: never a feed's address."""
+    if not VIDEO_ID.match(str(video_id or "")):
+        raise Fail("bad id")
+    return "ytdl://https://www.youtube.com/watch?v=" + video_id
+
+
+def show_name(show):
+    """"Byte Talk - A Weekly Show About Code" -> "Byte Talk"."""
+    return re.split(r"\s+[-–—|:]\s+", str(show or ""), maxsplit=1)[0].strip()
+
+
+def episode_title(title):
+    """The title without the feed's numbering ("1062:", "#12", "Ep. 5"):
+    videos rarely carry it, and searching with it can find nothing."""
+    return re.sub(r"^\s*(ep(isode)?\.?\s*)?#?\d+\s*[:.\-–—|]?\s*", "", str(title or ""), flags=re.I).strip()
+
+
+def episode_words(title):
+    return set(all_words(episode_title(title)))
+
+
+def score_episode_video(c, show, title, duration):
+    """How likely a search result is the episode's video; None when it isn't."""
+    want = episode_words(title)
+    if not want:
+        return None
+    cover = len(want & set(all_words(c.get("title")))) / len(want)
+    # The show's own channel is named from its title ("Byte Talk" for "Byte
+    # Talk - A Weekly Show About Code"); "Byte Talk Silicon" is someone else.
+    channel = set(all_words(c.get("channel")))
+    own = bool(channel) and channel <= set(all_words(show))
+    if cover < (0.6 if own else 0.9):
+        return None
+    score = cover * 2 + (1 if own else 0)
+    vdur = c.get("duration") or 0
+    if duration > 0 and vdur > 0:
+        off = abs(vdur - duration) / duration
+        if off > EPISODE_VIDEO_SPAN:
+            return None
+        score += 1 - off / EPISODE_VIDEO_SPAN
+    return round(score, 2)
+
+
+def yt_search(query, count=EPISODE_VIDEO_TRIES):
+    """YouTube's own search (yt-dlp): uploads of every kind, not only music."""
+    try:
+        data = json.loads(ytdlp(["--flat-playlist", "-J", "ytsearch%d:%s" % (count, text(query, 300))],
+                                timeout=60))
+    except ValueError:
+        raise Fail("YouTube unreachable")
+    found = []
+    for e in as_list(data.get("entries") if isinstance(data, dict) else None):
+        if isinstance(e, dict) and VIDEO_ID.match(str(e.get("id") or "")):
+            found.append({"id": e["id"], "title": text(e.get("title"), 300),
+                          "channel": text(e.get("channel") or e.get("uploader"), 200),
+                          "duration": number(e.get("duration"), 0, 48 * 3600)})
+    return found
+
+
+def fetch_episode_video(video_id, height, kind="av", keep=EPISODE_VIDEO_KEEP):
+    """The video, with its sound ("av") or without ("v"), as one mp4 in the
+    episode videos folder."""
+    folder = episode_video_dir()
+    path = os.path.join(folder, VIDEO_FILES[kind] % video_id)
+    if not os.path.isfile(path):
+        if kind == "av":
+            fmt = ("bv*[height<={0}][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<={0}][ext=mp4]+ba[ext=m4a]/"
+                   "b[height<={0}][ext=mp4]/bv*[height<={0}]+ba").format(height)
+        else:
+            fmt = video_format(height)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            ytdlp(["-f", fmt,
+                   "--merge-output-format", "mp4", "-o", os.path.join(tmp, "v.%(ext)s"),
+                   "https://www.youtube.com/watch?v=" + video_id], timeout=EPISODE_VIDEO_TIMEOUT, tries=1)
+            got = [n for n in os.listdir(tmp) if n.endswith(".mp4")]
+            if not got:
+                raise Fail("video unplayable")
+            os.replace(os.path.join(tmp, got[0]), path)
+    os.utime(path, None)
+    prune_videos(folder, keep)
+    return path
+
+
+def cmd_episodevideo(args):
+    """The episode's video, found, and downloaded as `fetch` says: "av"
+    (picture and sound), "v" (the picture alone), or "none" (found only, to
+    be streamed). What was found is kept; `path` is the file fetched.
+
+    `refresh` turns the one found down for the next best, as for songs."""
+    eid = maybe_id(args.get("id"))
+    if not is_episode_id(eid):
+        raise Fail("bad id")
+    title, show = text(args.get("title"), 300), text(args.get("show"), 300)
+    duration = number(args.get("duration"), 0, 48 * 3600)
+    height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    keep = setting_number(args.get("keep"), EPISODE_VIDEO_KEEP, 1, 20)
+    refresh = bool(args.get("refresh"))
+    fetch = args.get("fetch") if args.get("fetch") in ("av", "v", "none") else "av"
+    private_dir(cache_dir())
+    private_dir(episode_video_dir())
+
+    def answer(hit):
+        if fetch == "none":
+            return hit
+        path = fetch_episode_video(hit["videoId"], height, fetch, keep)
+        return dict(hit, path=path)
+
+    with song_lock(eid):
+        old = read_json(episode_video_index(), {}).get(eid)
+        old = old if isinstance(old, dict) else None
+        have = episode_video(eid)
+        if have and not refresh:
+            return answer(have)
+        skip = []
+        if old and refresh and not old.get("exhausted"):
+            skip = list(dict.fromkeys(list(old.get("rejected") or []) + ([old["videoId"]] if old.get("videoId") else [])))
+        hit = {"found": False, "at": int(time.time()), "rejected": skip}
+        scored = []
+        for c in yt_search("%s %s" % (show_name(show), episode_title(title))):
+            s = None if c["id"] in skip else score_episode_video(c, show, title, duration)
+            if s is not None:
+                scored.append((s, c))
+        if scored:
+            c = max(scored, key=lambda sc: sc[0])[1]
+            hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["channel"],
+                       videoDuration=c["duration"])
+        elif skip:
+            hit["exhausted"] = True
+        if old and old.get("found") and not hit["found"]:
+            # None other: the one found stays (it may be playing), marked so
+            # the next try starts over; the answer still says none.
+            reply = hit
+            hit = dict(old, rejected=skip, exhausted=True)
+        else:
+            reply = None
+        with PODCAST_LOCK:
+            index = read_json(episode_video_index(), {})
+            index.pop(eid, None)
+            index[eid] = hit
+            if len(index) > MAX_PROGRESS:
+                index = dict(list(index.items())[-MAX_PROGRESS:])
+            save_json(episode_video_index(), index)
+        found = episode_video(eid)
+        if reply or not found:
+            return reply or hit
+        return answer(found)
+
+
+def episode_arg(s):
+    """An episode as the shell sent it back (play, queue): checked again, its
+    URL above all, since it goes to mpv as it is."""
+    eid, url = maybe_id(s.get("id")), web_url(s.get("url"))
+    if not is_episode_id(eid) or not url:
+        return None
+    try:
+        position = float(s.get("position") or 0)
+    except (TypeError, ValueError):
+        position = 0.0
+    entry = {
+        "type": "episode",
+        "id": eid,
+        "title": text(s.get("title")) or "Episode",
+        "artist": text(s.get("artist") or s.get("show")),
+        "show": text(s.get("show")),
+        "showId": maybe_id(s.get("showId")),
+        "feed": web_url(s.get("feed")),
+        "url": url,
+        "cover": maybe_id(s.get("cover")),
+        "duration": number(s.get("duration"), 0, 48 * 3600),
+        "date": number(s.get("date"), 0, 2 ** 33),
+        "position": max(0.0, min(position, 48 * 3600.0)) if math.isfinite(position) else 0.0,
+        "played": s.get("played") is True,
+    }
+    # Watched: its video's sound plays, streamed or from the file downloaded
+    # with it. Without either, the feed's audio.
+    video = episode_video(eid) if s.get("video") is True else None
+    source = s.get("source") if s.get("source") in ("file", "stream") else "file"
+    if video and (source == "stream" or episode_video_file(video, "av")):
+        entry.update(video=True, source=source, videoDuration=number(video.get("videoDuration"), 0, 48 * 3600))
+    return entry
+
+
+# Commands that need no server config: podcasts are the widget's own.
+OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue,
+           "podcasts": cmd_podcasts, "podcast": cmd_podcast, "subscribe": cmd_subscribe,
+           "unsubscribe": cmd_unsubscribe, "opmlimport": cmd_opmlimport, "opmlexport": cmd_opmlexport,
+           "podcastsearch": cmd_podcastsearch, "episodeprogress": cmd_episodeprogress,
+           "episodevideo": cmd_episodevideo, "videowindow": cmd_videowindow}
 
 COMMANDS = {
     "ping": cmd_ping,

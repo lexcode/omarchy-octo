@@ -17,6 +17,22 @@ Octo's octopus in the bar (a note and the song while one plays, a pause sign whi
 - **Pages** for albums, artists (top songs, with the ones you don't have yet, and albums), playlists, stations, charts and genres, with Play, Shuffle and Like or Keep.
 - **Stations keep going**: play one and the widget asks Octo for its next songs as the queue runs out.
 - **Music videos**: on Now, the song's official video from YouTube plays above it, muted and in step with the music. See [Music videos](#music-videos).
+- **Podcasts**: subscribe by feed address, OPML or a search, browse a show's episodes and play them in the same player, picking up where you left off. See [Podcasts](#podcasts).
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshot-search.png" alt="Search tab: typing radiohead shows artists, albums and songs"><br><b>Search</b><br><sub>Your library first, then what Octo finds online</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshot-library.png" alt="Library tab on Liked: play all, shuffle and the liked songs"><br><b>Library</b><br><sub>Playlists, liked, albums, artists, recent, downloads</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshot-home.png" alt="Home tab: shuffle my library, Made for you, stations and popular right now"><br><b>Home</b><br><sub>Made for you, stations and what's popular</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshot-explore.png" alt="Explore tab: charts and albums to explore"><br><b>Explore</b><br><sub>Charts, genres, decades and albums to explore</sub></td>
+    <td align="center"><img src="docs/screenshot-podcasts.png" alt="Podcasts tab: the feed field, refresh and export, new episodes with time left, and the shows subscribed to"><br><b>Podcasts</b><br><sub>New episodes, picking up where you left off</sub></td>
+    <td align="center"><img src="docs/screenshot-settings.png" alt="Settings: music videos on, source Both, 360p, 30 song videos and 1 podcast video kept on disk"><br><b>Settings</b><br><sub>Video source, quality, and what stays on disk</sub></td>
+  </tr>
+</table>
 
 ## In sync with Octo Player
 
@@ -69,7 +85,7 @@ omarchy-shell octo stop
 omarchy plugin remove lexcode.octo
 ```
 
-Your server address and login stay in `~/.config/omarchy-octo/` and covers in `~/.cache/omarchy-octo/`, so reinstalling signs you straight back in. To delete them as well:
+Your server address and login, podcasts and episode progress stay in `~/.config/omarchy-octo/` and covers in `~/.cache/omarchy-octo/`, so reinstalling signs you straight back in. To delete them as well:
 
 ```bash
 rm -rf ~/.config/omarchy-octo ~/.cache/omarchy-octo
@@ -81,16 +97,16 @@ Click the bar widget for the panel, middle-click to play or pause, scroll to ski
 
 | Key | Does |
 | --- | --- |
-| `1`–`5` | Now, Search, Library, Home, Explore |
-| `/` | Search |
+| `1`–`6` | Now, Search, Library, Home, Explore, Podcasts |
+| `/` | Search; on Podcasts, its field |
 | `j` `k` / `↑` `↓`, `g` `G` | Move, first, last |
 | `Enter` | Play the song (with the rest of its album or list), or open |
 | `Space` | Play / pause |
 | `h` `l` / `←` `→` | Seek 10 s on Now; switch list in Library |
 | `n` / `a` | Play next / add to queue |
-| `L` | Like; on a song found online, Keep (download it into your library) |
+| `L` | Like; on a song found online, Keep (download it into your library). Not on an episode |
 | `R` | Radio from the song |
-| `A` / `o` | Go to artist / album |
+| `A` / `o` | Go to artist / album; on an episode, `A` goes to its show |
 | `m` or right click | The row's menu |
 | `s` / `r` | Shuffle / repeat |
 | `x`, `J` `K` | Remove from the queue, move it down / up |
@@ -117,21 +133,23 @@ The widget looks for the song's own video on YouTube Music and plays it above th
 
 ### Settings
 
-![The Settings section: music videos on, 360p quality, 30 videos kept on disk](preview-settings.png)
-
-The gear at the end of the panel's tabs opens Settings: music videos on or off, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
+The gear at the end of the panel's tabs opens Settings: music videos on or off, where they come from, their quality, and how many stay on disk, songs' and podcast episodes' apart. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
 
 ```json
-{ "id": "lexcode.octo", "videos": false, "videoHeight": 720, "videoKeep": 60 }
+{ "id": "lexcode.octo", "videos": false, "videoSource": "both", "videoHeight": 720, "videoKeep": 60, "episodeVideoKeep": 1 }
 ```
 
 | Key | Default | |
 | --- | --- | --- |
 | `videos` | `true` | Off, nothing is looked up on YouTube or downloaded, and Now shows no video. |
+| `videoSource` | `both` | Where videos come from. `download`: downloaded before they play; a watched podcast episode waits for its whole video. `both`: a watched episode's sound streams from YouTube at once while its picture downloads for Now; songs' videos download as with `download`, their sound being Octo's anyway. `stream`: nothing is downloaded; the video streams in a window of its own, floating over the others in the pinned video's corner, and a watched episode's sound streams too. A song's streamed video is still lined up with it (its sound is fetched for that and dropped) but can't be checked to be more than a still cover. A change applies to what plays next. |
 | `videoHeight` | `480` | 240 to 1080. A video already downloaded at another quality is downloaded again at the new one when it plays next. |
 | `videoKeep` | `60` | 5 to 500, the ones played most recently. |
+| `episodeVideoKeep` | `1` | 1 to 20, the podcast episodes watched most recently. An hour-long one is about 170 MB at 480p. |
 
-What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk.
+What leaves the computer: the artist and title, to YouTube Music, and the downloads or streams from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk (streamed, a few seconds each time).
+
+mpv runs `yt-dlp` only for the YouTube addresses the widget writes itself, from a video id it checked (`ytdl://https://www.youtube.com/watch?v=…`); every other address, a feed's included, is excluded from it.
 
 ### What stays on disk
 
@@ -140,6 +158,24 @@ What leaves the computer: the artist and title, to YouTube Music, and the downlo
 - **Matches**, in `~/.cache/omarchy-octo/videos.json`: for each song, which video it is (or that it has none) and how far it is lined up, a few hundred bytes each, never trimmed. A song whose video was deleted downloads it again without searching.
 
 To clear it all, delete `~/.cache/omarchy-octo/videos/` and `videos.json`. Deleting just a song's entry from `videos.json` makes it search again.
+
+## Podcasts
+
+Octo passes podcast requests on to Navidrome, and Navidrome doesn't implement them, so the widget handles podcasts itself: it reads each show's feed (RSS or Atom) straight from where the show publishes it, and plays the episodes in the same player as your music. Octo never hears of them: episodes are never liked, scrobbled, kept, or saved to Octo's queue.
+
+- **Subscribe.** On the Podcasts tab (`6`, then `/` for its field), paste a feed address (`https://…`) and press Enter. The feed is read first; an address that isn't a podcast is refused. Or type a podcast's name to search Apple's podcast directory, and open a result to subscribe from its page.
+- **OPML.** Type the path of an OPML file (`~/Downloads/podcasts.opml`) and press Enter to subscribe to every feed in it. **Export OPML** saves yours to `~/podcasts.opml`.
+- **New episodes**: the 50 newest across your shows, then your shows. A show's page has its description and its episodes, newest first, with the date and length; a check marks one you've played, and one under way shows the time left.
+- **Play.** Enter plays an episode on its own; `n` and `a` put it next or at the end of the queue, songs and episodes mixed. Play on a show's page plays its newest episode you haven't played. On Now, the show stands where the artist would (click it for the show) and the episode's artwork is the cover.
+- **Pick up where you left off.** Where you are in each episode is saved as it plays, on pause, on skip and on stop, and an episode starts from there next time, after a restart too. Past 95% it counts as played. The menu (`m`) marks one played or not played. This is kept on this computer only.
+- **Feeds** are read again after an hour, or now with **Refresh all** or a show's menu. A feed that can't be read keeps the episodes read before and says so; the rest of the list is unaffected.
+- **Watch video.** Many shows also post each episode on YouTube. **Watch video**, in an episode's menu or the YouTube button on Now, looks for it there: an upload with the episode's title, from a channel named like the show ("Byte Talk" for "Byte Talk - A Weekly Show About Code"), about as long as the episode. Its sound then plays in place of the feed's audio, from the same point. By default (**Both**, in [Settings](#settings)) the sound streams from YouTube within seconds and the picture shows on Now once it has downloaded, about half a minute for an hour at 480p; it can be hidden or pinned like a music video. With **Download** the whole video, picture and sound, downloads first, a few minutes for an hour-long one; with **Stream** nothing is downloaded and the picture plays in its own window. If YouTube won't stream it, the episode goes on in the feed's audio. The feed's audio and the video carry different ads, so the two can't be played in step: the video's sound is the one you hear. **Try another video** turns a wrong match down for the next best; **Back to audio** returns to the feed's audio, from the same point. The episode is watched each time it plays until then. Only asked for: no episode is looked up on its own.
+
+What leaves the computer: requests to each show's feed host, for its feed, artwork and episodes, and the words you search for, to Apple (`itunes.apple.com`). Feed contents are treated as untrusted: only `http`/`https` addresses are followed or played, text is shown as plain text, and a feed or picture over a size limit is refused.
+
+What leaves the computer for **Watch video**: the show's name and the episode's title, searched on YouTube, and the stream or download of the video found, all with `yt-dlp`.
+
+On disk: your podcasts in `~/.config/omarchy-octo/podcasts.json` and where you are in each episode in `~/.config/omarchy-octo/podcast-progress.json` (both mode 600); read feeds in `~/.cache/omarchy-octo/podcasts/`, and artwork with the covers. Episode videos are in `~/.cache/omarchy-octo/episode-videos/` (at 480p, about 170 MB an hour for the picture alone, more with the sound), only the most recent (`episodeVideoKeep`), and which video each episode has in `episode-videos.json`.
 
 ## Keybindings and scripts
 
@@ -171,9 +207,9 @@ omarchy-shell octo status             # what plays, as JSON
 | `BarWidget.qml` | The bar icon and label. It loads the panel on first open and drops it a minute after it closes. |
 | `Panel.qml`, `components/` | The panel: tabs, pages, row menu, keys. |
 | `OctoModel.js` | Pure helpers (matching, rows, formatting), tested with node. |
-| `backend/octo.py` | The only code that talks to the server. A worker that starts on demand and exits after 3 idle minutes. Standard library only, with bounded responses, checked ids and plain text. |
+| `backend/octo.py` | The only code that talks to the server, and to podcast feeds. A worker that starts on demand and exits after 3 idle minutes. Standard library only, with bounded responses, checked ids and plain text. |
 
-Network use: only your Octo server, only when you use the panel or something plays. While the panel is open and Octo plays elsewhere, it looks at the server's queue every 30 seconds; while Library → Downloads shows a download on its way, every 4 seconds. Nothing polls while the panel is closed. Covers are cached in `~/.cache/omarchy-octo`.
+Network use: your Octo server, only when you use the panel or something plays; podcast feed hosts and Apple's directory, only from the Podcasts tab or while an episode plays (see [Podcasts](#podcasts)). While the panel is open and Octo plays elsewhere, it looks at the server's queue every 30 seconds; while Library → Downloads shows a download on its way, every 4 seconds. Nothing polls while the panel is closed. Covers are cached in `~/.cache/omarchy-octo`.
 
 ## Troubleshooting
 

@@ -173,3 +173,53 @@ test("v hides or shows the video, [ and ] move it back or ahead", () => {
   assert.equal(M.keyAction("]"), "videoAhead")
   assert.equal(M.keyAction("V"), "")
 })
+
+const song = (id) => ({ type: "song", id })
+const ep = (id) => ({ type: "episode", id })
+
+test("episodes never go to Octo's queue", () => {
+  const q = [song("a"), ep("ep-1"), song("b"), song("c")]
+  assert.deepEqual(M.queueIds(q), ["a", "b", "c"])
+  assert.deepEqual(M.serverQueue(q, 2), { ids: ["a", "b", "c"], index: 1 })
+  assert.deepEqual(M.serverQueue(q, 0), { ids: ["a", "b", "c"], index: 0 })
+  assert.equal(M.serverQueue(q, 1), null)
+  assert.equal(M.serverQueue([ep("ep-1")], 0), null)
+  assert.equal(M.serverQueue(q, -1), null)
+})
+
+test("an episode plays on its own", () => {
+  const rows = M.itemRows([ep("ep-1"), ep("ep-2")])
+  assert.deepEqual(M.songsAround(rows, 1), { songs: [rows[1].item], index: 0 })
+  assert.ok(M.isEpisode(ep("x")) && !M.isEpisode(song("x")) && !M.isEpisode(null))
+})
+
+test("an episode resumes where it was left", () => {
+  assert.equal(M.resumeAt({ position: 600, played: false }, 3600), 600)
+  assert.equal(M.resumeAt({ position: 600, played: true }, 3600), 0)
+  assert.equal(M.resumeAt({ position: 3, played: false }, 3600), 0)
+  assert.equal(M.resumeAt({ position: 3598, played: false }, 3600), 0)
+  assert.equal(M.resumeAt(null, 0), 0)
+  // What was saved since wins over what the list loaded.
+  assert.deepEqual(M.episodeState({ position: 10, played: false }, { position: 0, played: true }), { position: 0, played: true })
+  assert.deepEqual(M.episodeState({ position: "12", played: "yes" }), { position: 12, played: false })
+})
+
+test("the podcast field tells a feed, an OPML file and a search apart", () => {
+  assert.equal(M.podcastInput(" https://feeds.example.invalid/x ").kind, "url")
+  assert.equal(M.podcastInput("~/Downloads/subs.opml").kind, "opml")
+  assert.equal(M.podcastInput("/home/me/podcasts.xml").kind, "opml")
+  assert.equal(M.podcastInput("file:///etc/passwd").kind, "search")
+  assert.equal(M.podcastInput("hard fork").kind, "search")
+  assert.equal(M.podcastInput("  ").kind, "")
+  assert.equal(M.keyAction("6"), "tab:podcasts")
+})
+
+test("a watched episode's position is kept in its audio's time", () => {
+  const ep = { type: "episode", duration: 3000, videoDuration: 3300, video: true }
+  assert.equal(M.toPlayTime(ep, 1000), 1100)
+  assert.equal(M.toAudioTime(ep, 1100), 1000)
+  // Listened to, or a length unknown: the same time.
+  assert.equal(M.toPlayTime({ ...ep, video: false }, 1000), 1000)
+  assert.equal(M.toAudioTime({ ...ep, duration: 0 }, 1100), 1100)
+  assert.equal(M.toPlayTime(null, 5), 5)
+})

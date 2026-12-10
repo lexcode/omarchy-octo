@@ -390,6 +390,29 @@ class Video(unittest.TestCase):
             self.assertFalse(self.run_video(d, cands, self.SONG)["found"])
             self.assertEqual(self.run_video(d, cands, again)["videoId"], "aaaaaaaaaaa")
 
+    def test_streamed_a_clip_is_found_and_lined_up_never_downloaded(self):
+        cands = self.candidates("stillcover1", "bbbbbbbbbbb")
+        fetch = mock.Mock(side_effect=self.touch)
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_video(d, cands, dict(self.SONG, stream=True), fetch=fetch)
+            self.assertEqual(r["videoId"], "stillcover1")
+            self.assertNotIn("path", r)
+            fetch.assert_not_called()
+            # Downloaded later (another setting), it is checked then: a still
+            # cover goes for the next best.
+            with mock.patch.object(octo, "is_moving", side_effect=lambda p: "stillcover1" not in p):
+                stack = self.cached(d, cands, fetch=self.touch)
+                kept = stack[:3] + stack[4:]                    # all but is_moving's
+                for x in kept:
+                    x.start()
+                try:
+                    r = octo.cmd_video(self.SONG, None)
+                finally:
+                    for x in reversed(kept):
+                        x.stop()
+            self.assertEqual(r["videoId"], "bbbbbbbbbbb")
+            self.assertTrue(r["path"].endswith(".mp4"))
+
     def test_a_song_whose_length_is_unknown_is_not_lined_up_yet(self):
         cands = [dict(clip("Equalize (Clipe Oficial)", duration=255), id="aaaaaaaaaaa", score=9.0)]
         line_up = mock.Mock(return_value=(20.0, 0.8))
@@ -462,6 +485,438 @@ class Video(unittest.TestCase):
             with mock.patch.object(octo, "prune_videos", wraps=octo.prune_videos) as prune:
                 self.run_video(d, self.candidates("aaaaaaaaaaa"), dict(self.SONG, keep=1))
             self.assertEqual(prune.call_args[0][1], octo.VIDEO_KEEP_MIN)
+
+
+RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+<channel>
+  <title>Show
+ Name</title>
+  <itunes:author>Host</itunes:author>
+  <description>&lt;p&gt;About &lt;b&gt;the&lt;/b&gt; show&lt;/p&gt;</description>
+  <itunes:image href="https://img.example.invalid/show.jpg"/>
+  <item>
+    <guid>older-guid</guid><title>Older</title>
+    <pubDate>Mon, 01 Jan 2024 10:00:00 +0000</pubDate>
+    <itunes:duration>45:30</itunes:duration>
+    <enclosure url="https://cdn.example.invalid/older.mp3?x=1&amp;y=2" type="audio/mpeg" length="1"/>
+  </item>
+  <item>
+    <guid>newer-guid</guid><title>&lt;img src="https://t.example.invalid/x"&gt; Newer</title>
+    <pubDate>Tue, 02 Jan 2024 10:00:00 +0000</pubDate>
+    <itunes:duration>1:02:03</itunes:duration>
+    <itunes:image href="https://img.example.invalid/ep.jpg"/>
+    <enclosure url="https://cdn.example.invalid/newer.mp3" type="audio/mpeg"/>
+  </item>
+  <item><title>No enclosure</title><guid>none</guid></item>
+  <item><title>File</title><guid>f</guid><enclosure url="file:///etc/passwd"/></item>
+  <item><title>Script</title><guid>j</guid><enclosure url="javascript:alert(1)"/></item>
+  <item><title>Odd</title><guid>odd</guid><itunes:duration>soon</itunes:duration><pubDate>whenever</pubDate>
+    <enclosure url="http://cdn.example.invalid/odd.mp3"/></item>
+</channel>
+</rss>"""
+
+ATOM = b"""<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Show</title><author><name>Writer</name></author><logo>https://img.example.invalid/a.png</logo>
+  <entry><id>urn:1</id><title>One</title><published>2025-03-04T05:06:07Z</published>
+    <link rel="enclosure" href="https://cdn.example.invalid/one.ogg"/></entry>
+</feed>"""
+
+FEED = "https://feeds.example.invalid/show.xml"
+
+
+class PodcastFeeds(unittest.TestCase):
+    def test_rss_show_and_episodes(self):
+        show, eps = octo.parse_feed(RSS, FEED)
+        self.assertEqual((show["title"], show["author"], show["description"]), ("Show  Name", "Host", "About the show"))
+        self.assertTrue(show["cover"].startswith(octo.IMAGE_PREFIX))
+        self.assertEqual([e["title"] for e in eps], ['<img src="https://t.example.invalid/x"> Newer', "Older", "Odd"])
+        newer, older, odd = eps
+        self.assertEqual((newer["duration"], older["duration"], odd["duration"]), (3723, 2730, 0))
+        self.assertEqual(older["url"], "https://cdn.example.invalid/older.mp3?x=1&y=2")
+        self.assertEqual(older["date"], 1704103200)
+        self.assertEqual(odd["date"], 0)
+        self.assertEqual((newer["artist"], newer["show"], newer["guid"]), ("Show  Name", "Show  Name", "newer-guid"))
+        # The episode's own picture, else the show's.
+        self.assertNotEqual(newer["cover"], older["cover"])
+        self.assertEqual(older["cover"], show["cover"])
+        for e in eps:
+            self.assertEqual(octo.safe_id(e["id"]), e["id"])
+            self.assertTrue(octo.is_episode_id(e["id"]))
+
+    def test_atom(self):
+        show, eps = octo.parse_feed(ATOM, FEED)
+        self.assertEqual((show["title"], show["author"]), ("Atom Show", "Writer"))
+        self.assertEqual((eps[0]["url"], eps[0]["date"]), ("https://cdn.example.invalid/one.ogg", 1741064767))
+
+    def test_malformed_and_hostile_feeds_are_refused(self):
+        for bad in [b"<rss><channel><title>cut", b"{}", b"<html><body>hi</body></html>",
+                    b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa">]><rss><channel/></rss>']:
+            with self.assertRaises(octo.Fail):
+                octo.parse_feed(bad, FEED)
+
+    def test_show_notes_quoting_a_doctype_still_parse(self):
+        feed = (b'<?xml version="1.0"?><rss><channel><title>S</title><item><guid>g</guid>'
+                b'<description><![CDATA[<!DOCTYPE html><p>notes</p>]]></description>'
+                b'<enclosure url="https://cdn.example.invalid/a.mp3"/></item></channel></rss>')
+        self.assertEqual(len(octo.parse_feed(feed, FEED)[1]), 1)
+
+    def test_durations(self):
+        for value, secs in [("3600", 3600), ("90.5", 90), ("05:07", 307), ("1:00:00", 3600), ("", 0),
+                            ("-5", 0), ("1:2:3:4", 0), ("nan", 0), ("inf", 0), ("abc", 0)]:
+            self.assertEqual(octo.parse_duration(value), secs, value)
+
+    def test_only_web_urls(self):
+        self.assertEqual(octo.web_url("https://a.example.invalid/x y.mp3"), "https://a.example.invalid/x%20y.mp3")
+        for bad in ["file:///etc/passwd", "ftp://a/b", "javascript:x", "https://", "http://a/\nb", "https://a/" + "x" * 3000, None]:
+            self.assertEqual(octo.web_url(bad), "", bad)
+
+
+class Podcasts(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        self.dir = d
+        env = mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": os.path.join(d, "cfg", "config.json"),
+                                           "XDG_CACHE_HOME": os.path.join(d, "cache")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def serve(self, feeds):
+        """web_fetch answering from `feeds` (url -> bytes or an exception)."""
+        calls = []
+
+        def fetch(url, limit):
+            calls.append(url)
+            body = feeds.get(url)
+            if isinstance(body, Exception) or body is None:
+                raise body or octo.Fail("feed unreachable")
+            return body, "application/rss+xml"
+        p = mock.patch.object(octo, "web_fetch", side_effect=fetch)
+        p.start()
+        self.addCleanup(p.stop)
+        return calls
+
+    def test_subscribe_checks_the_feed_and_files_are_private(self):
+        self.serve({FEED: RSS, "https://x.example.invalid/page": b"<html/>"})
+        with self.assertRaises(octo.Fail):
+            octo.run("subscribe", {"url": "https://x.example.invalid/page"})
+        with self.assertRaises(octo.Fail):
+            octo.run("subscribe", {"url": "file:///etc/passwd"})
+        self.assertEqual(octo.subscriptions(), [])
+        r = octo.run("subscribe", {"url": FEED})
+        self.assertTrue(r["item"]["subscribed"])
+        self.assertEqual(octo.subscriptions(), [FEED])
+        self.assertEqual(os.stat(octo.podcast_file("podcasts.json")).st_mode & 0o777, 0o600)
+        octo.run("unsubscribe", {"feed": FEED})
+        self.assertEqual(octo.subscriptions(), [])
+
+    def test_a_broken_feed_is_flagged_not_fatal_and_feeds_are_cached(self):
+        broken = "https://down.example.invalid/feed"
+        calls = self.serve({FEED: RSS, broken: octo.Fail("feed unreachable")})
+        octo.save_subscriptions([FEED, broken])
+        r = octo.run("podcasts", {})
+        errors = {s["feed"]: s["error"] for s in r["shows"]}
+        self.assertEqual(errors, {FEED: "", broken: "feed unreachable"})
+        self.assertEqual([e["title"] for e in r["latest"]][1:], ["Older", "Odd"])  # newest first, undated last
+        octo.run("podcasts", {})
+        self.assertEqual(calls.count(FEED), 1)      # within the hour: from the cache
+        octo.run("podcasts", {"refresh": True})
+        self.assertEqual(calls.count(FEED), 2)
+
+    def test_a_feed_that_stops_answering_keeps_its_episodes(self):
+        feeds = {FEED: RSS}
+        self.serve(feeds)
+        octo.load_feed(FEED)
+        feeds[FEED] = octo.Fail("feed unreachable")
+        show, eps, error = octo.load_feed(FEED, refresh=True)
+        self.assertEqual((show["title"], len(eps), error), ("Show  Name", 3, "feed unreachable"))
+
+    def test_opml_round_trip(self):
+        self.serve({FEED: RSS})
+        octo.load_feed(FEED)
+        src = os.path.join(self.dir, "in.opml")
+        with open(src, "w") as f:
+            f.write('<?xml version="1.0"?><opml version="1.0"><body><outline text="g">'
+                    '<outline type="rss" text="A" xmlUrl="%s"/><outline xmlUrl="file:///etc/passwd"/>'
+                    '<outline type="rss" xmlUrl="http://b.example.invalid/rss"/>'
+                    '<outline type="rss" xmlUrl="%s"/></outline></body></opml>' % (FEED, FEED))
+        self.assertEqual(octo.run("opmlimport", {"path": src})["added"], 2)
+        self.assertEqual(octo.run("opmlimport", {"path": src})["added"], 0)
+        out = os.path.join(self.dir, "out.opml")
+        self.assertEqual(octo.run("opmlexport", {"path": out}), {"path": out, "count": 2})
+        with open(out) as f:
+            self.assertIn('text="Show  Name"', f.read())
+        octo.save_subscriptions([])
+        octo.run("opmlimport", {"path": out})
+        self.assertEqual(octo.subscriptions(), [FEED, "http://b.example.invalid/rss"])
+        for bad in ["relative.opml", os.path.join(self.dir, "missing.opml")]:
+            with self.assertRaises(octo.Fail):
+                octo.run("opmlimport", {"path": bad})
+        with open(src, "w") as f:
+            f.write("<rss/>")
+        with self.assertRaises(octo.Fail):
+            octo.run("opmlimport", {"path": src})
+
+    def test_progress_resume_and_played(self):
+        eid = "ep-" + "a" * 24
+        save = lambda **a: octo.run("episodeprogress", dict(a, id=eid))
+        self.assertEqual(save(position=120.4, duration=1000), {"id": eid, "position": 120.4, "played": False, "video": False})
+        self.serve({})
+        merged = octo.with_progress([{"id": eid}, {"id": "ep-other"}])
+        self.assertEqual([(e["position"], e["played"]) for e in merged], [(120.4, False), (0.0, False)])
+        self.assertTrue(save(position=960)["played"])            # past 95%, duration remembered
+        self.assertEqual(save(played=False), {"id": eid, "position": 0.0, "played": False, "video": False})
+        self.assertTrue(save(played=True)["played"])
+        for bad in [{"id": "s1", "position": 1}, {"id": eid, "position": "soon"}, {"id": eid, "position": "nan"}]:
+            with self.assertRaises(octo.Fail):
+                octo.run("episodeprogress", bad)
+
+    def test_search_keeps_results_with_a_feed(self):
+        body = {"results": [{"collectionName": "Found", "artistName": "Them", "feedUrl": FEED,
+                             "artworkUrl600": "https://img.example.invalid/f.jpg"},
+                            {"collectionName": "No feed"}, {"collectionName": "Bad", "feedUrl": "file:///x"}]}
+        self.serve({})
+        with mock.patch.object(octo, "web_fetch", return_value=(json.dumps(body).encode(), "application/json")) as f:
+            r = octo.run("podcastsearch", {"q": "found"})
+        self.assertIn("media=podcast", f.call_args[0][0])
+        self.assertEqual([(i["title"], i["feed"], i["subscribed"]) for i in r["items"]], [("Found", FEED, False)])
+        # Its picture is fetched by id, through the helper.
+        self.assertTrue(r["items"][0]["cover"].startswith(octo.IMAGE_PREFIX))
+        with mock.patch.object(octo, "web_fetch", return_value=(b"\x89PNG", "image/png")):
+            path = octo.cmd_cover({"id": r["items"][0]["cover"]}, None)["path"]
+        self.assertTrue(os.path.exists(path))
+        with self.assertRaises(octo.Fail):
+            octo.cmd_cover({"id": octo.IMAGE_PREFIX + "unknown"}, None)
+
+
+class MixedQueue(unittest.TestCase):
+    CFG = ("https://m.example", "u", "k")
+    EP = {"type": "episode", "id": "ep-" + "b" * 24, "title": "Ep, one", "show": "Show", "artist": "Show",
+          "url": "https://cdn.example.invalid/e.mp3?token=1", "duration": 60}
+
+    def test_m3u_has_songs_from_octo_and_episodes_from_their_host(self):
+        queue = octo.queue_arg({"songs": [{"type": "song", "id": "s1", "title": "Song", "artist": "A"}, self.EP,
+                                          dict(self.EP, id="ep-" + "c" * 24, url="file:///etc/passwd"),
+                                          dict(self.EP, id="s2")]})
+        self.assertEqual([q["type"] for q in queue], ["song", "episode"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}), \
+                mock.patch.object(octo, "mpv_alive", return_value=True), \
+                mock.patch.object(octo, "mpv_command") as mpv:
+            octo.start_queue(self.CFG, queue, 1)
+            with open(os.path.join(d, "omarchy-octo", "queue.m3u")) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(lines[0], "#EXTM3U")
+            self.assertTrue(lines[2].startswith("https://m.example/rest/stream.view?"))
+            self.assertEqual(lines[3], "#EXTINF:60,Show - Ep  one")
+            self.assertEqual(lines[4], self.EP["url"])
+            self.assertIn(mock.call(["playlist-play-index", 1]), mpv.call_args_list)
+            # A shell reload gets both back.
+            self.assertEqual([q["type"] for q in octo.cmd_localqueue({})["queue"]], ["song", "episode"])
+
+    def test_enqueue_adds_an_episode_by_its_url(self):
+        song = {"type": "song", "id": "s1", "title": "Song"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}), \
+                mock.patch.object(octo, "mpv_alive", return_value=True), \
+                mock.patch.object(octo, "mpv_command") as mpv:
+            r = octo.cmd_enqueue({"songs": [self.EP], "queue": [song], "index": 0, "mode": "next"}, self.CFG)
+        self.assertEqual(mpv.call_args[0][0], ["loadfile", self.EP["url"], "insert-at", 1])
+        self.assertEqual([q["type"] for q in r["queue"]], ["song", "episode"])
+
+    def test_episodes_never_reach_octo(self):
+        with mock.patch.object(octo, "call") as call:
+            for cmd, args in [("star", {"id": self.EP["id"], "on": True}), ("scrobble", {"id": self.EP["id"]})]:
+                with self.assertRaises(octo.Fail):
+                    octo.COMMANDS[cmd](args, self.CFG)
+            octo.cmd_savequeue({"ids": ["s1", self.EP["id"], "s2"], "index": 0}, self.CFG)
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs["id"], ["s1", "s2"])
+
+
+class EpisodeVideo(unittest.TestCase):
+    EID = "ep-" + "d" * 24
+    SHOW = "Byte Talk - A Weekly Show About Code"
+    TITLE = "1062: Is Searching Dead? We Answer Your Questions"
+    # A search as yt-dlp gives it (trimmed): the show's own upload among others.
+    FOUND = [
+        {"id": "Aaaaaaaaa00", "title": "Is Caching Still Needed? Choosing an Approach",
+         "channel": "Big Tech Talks", "duration": 670},
+        {"id": "Aaaaaaaaa01", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Byte Talk", "duration": 3029},
+        {"id": "Aaaaaaaaa03", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Clips Daily", "duration": 3100},
+        {"id": "Aaaaaaaaa02", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Byte Talk Silicon", "duration": 3000},
+    ]
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        env = mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": os.path.join(d, "cfg", "config.json"),
+                                           "XDG_CACHE_HOME": os.path.join(d, "cache"),
+                                           "XDG_RUNTIME_DIR": os.path.join(d, "run")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fetched, self.kept = [], []
+        self.real_fetch = octo.fetch_episode_video
+
+        def fetch(video_id, height, kind="av", keep=octo.EPISODE_VIDEO_KEEP):
+            self.kept.append(keep)
+            path = os.path.join(octo.episode_video_dir(), octo.VIDEO_FILES[kind] % video_id)
+            if not os.path.exists(path):                        # as the real one: once
+                self.fetched.append((video_id, kind))
+                open(path, "wb").close()
+            return path
+        for name, fake in [("yt_search", lambda q, *a: list(self.FOUND)), ("fetch_episode_video", fetch)]:
+            p = mock.patch.object(octo, name, side_effect=fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def watch(self, **extra):
+        return octo.run("episodevideo", dict({"id": self.EID, "title": self.TITLE, "show": self.SHOW,
+                                              "duration": 3028}, **extra))
+
+    def test_the_show_s_own_upload_is_picked(self):
+        self.assertEqual(octo.show_name(self.SHOW), "Byte Talk")
+        score = lambda c, d=3028: octo.score_episode_video(c, self.SHOW, self.TITLE, d)
+        self.assertIsNone(score(self.FOUND[0]))
+        self.assertGreater(score(self.FOUND[1]), score(self.FOUND[2]))
+        self.assertLess(score(self.FOUND[3]), score(self.FOUND[1]))        # not the show's channel
+        self.assertEqual(octo.episode_title(self.TITLE), self.TITLE[6:])
+        # Far longer or shorter than the episode, it is another thing.
+        self.assertIsNone(score(self.FOUND[1], 6000))
+        r = self.watch()
+        self.assertTrue(r["found"])
+        self.assertEqual((r["videoId"], r["channel"], r["videoDuration"]), ("Aaaaaaaaa01", "Byte Talk", 3029))
+        self.assertTrue(r["path"].endswith("/episode-videos/Aaaaaaaaa01.av.mp4"))
+        # Found once: the next ask is the file on disk, nothing searched or fetched.
+        self.watch()
+        self.assertEqual(self.fetched, [("Aaaaaaaaa01", "av")])
+        octo.yt_search.reset_mock()
+        # To stream, nothing is downloaded; for the panel, the picture alone.
+        self.assertNotIn("path", self.watch(fetch="none"))
+        self.assertTrue(self.watch(fetch="v")["path"].endswith("/Aaaaaaaaa01.v.mp4"))
+        self.assertEqual(octo.yt_search.call_count, 0)
+
+    def test_one_episode_video_is_kept_unless_the_settings_say_more(self):
+        for extra in ({}, {"keep": 3}, {"keep": 99}, {"keep": "x"}):
+            self.watch(fetch="v", **extra)
+        self.assertEqual(self.kept, [1, 3, 20, 1])
+        folder = octo.episode_video_dir()
+
+        def download(args, **kw):
+            open(args[args.index("-o") + 1].replace("%(ext)s", "mp4"), "wb").close()
+        with mock.patch.object(octo, "ytdlp", side_effect=download):
+            for n, vid in enumerate(["Aaaaaaaaa11", "Aaaaaaaaa12", "Aaaaaaaaa13"]):
+                self.real_fetch(vid, 480, "v")
+                os.utime(os.path.join(folder, vid + ".v.mp4"), (n + 1000, n + 1000))
+            self.assertEqual(sorted(n for n in os.listdir(folder) if n.endswith(".mp4")), ["Aaaaaaaaa13.v.mp4"])
+            self.real_fetch("Aaaaaaaaa14", 480, "av", keep=2)
+            self.assertEqual(sorted(n for n in os.listdir(folder) if n.endswith(".mp4")),
+                             ["Aaaaaaaaa13.v.mp4", "Aaaaaaaaa14.av.mp4"])
+
+    def test_another_video_then_none_left(self):
+        self.assertEqual(self.watch()["videoId"], "Aaaaaaaaa01")
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa02")   # closest in length
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa03")
+        r = self.watch(refresh=True)
+        self.assertFalse(r["found"])
+        self.assertTrue(r["exhausted"])
+        # The one playing is kept, and still plays.
+        self.assertEqual(octo.episode_video(self.EID)["videoId"], "Aaaaaaaaa03")
+        q = octo.queue_arg({"songs": [{"type": "episode", "id": self.EID, "title": "Ep", "video": True,
+                                       "url": "https://cdn.example.invalid/e.mp3"}]})
+        self.assertTrue(q[0]["video"])
+        self.assertTrue(octo.stream_url(None, q[0]).endswith("/Aaaaaaaaa03.av.mp4"))
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa01")   # starts over
+
+    def test_mpv_plays_the_file_only_once_it_is_there(self):
+        ep = {"type": "episode", "id": self.EID, "title": "Ep", "url": "https://cdn.example.invalid/e.mp3",
+              "duration": 3028, "video": True, "path": "/etc/passwd"}
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertNotIn("video", q[0])                       # nothing found yet
+        self.assertEqual(octo.stream_url(None, q[0]), ep["url"])
+        self.watch(fetch="none")
+        # Found but not downloaded: streamed, or, as a file, the feed's audio.
+        q = octo.queue_arg({"songs": [dict(ep, source="stream")]})
+        self.assertEqual((q[0]["video"], q[0]["source"], q[0]["videoDuration"]), (True, "stream", 3029))
+        self.assertEqual(octo.stream_url(None, q[0]), "ytdl://https://www.youtube.com/watch?v=Aaaaaaaaa01")
+        self.assertNotIn("video", octo.queue_arg({"songs": [ep]})[0])
+        # The picture alone is no sound to play.
+        self.watch(fetch="v")
+        self.assertNotIn("video", octo.queue_arg({"songs": [ep]})[0])
+        self.watch()
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertEqual((q[0]["video"], q[0]["source"]), (True, "file"))
+        self.assertNotIn("path", q[0])
+        self.assertTrue(octo.stream_url(None, q[0]).endswith("/episode-videos/Aaaaaaaaa01.av.mp4"))
+        self.assertEqual(octo.stream_url(None, dict(q[0], video=False)), ep["url"])
+        # A source it doesn't know is the file's; an address is never taken from the shell.
+        q = octo.queue_arg({"songs": [dict(ep, source="ytdl://https://evil.example.invalid/")]})
+        self.assertEqual(q[0]["source"], "file")
+
+    def test_a_line_in_the_playlist_is_one_line(self):
+        ep = {"type": "episode", "id": self.EID, "title": "Ep\nytdl://https://evil.example.invalid/\r",
+              "artist": "Show\n", "url": "https://cdn.example.invalid/e.mp3"}
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertEqual(len(octo.entry_line(q[0]).splitlines()), 1)
+
+    def test_only_an_mpv_that_streams_gets_a_stream(self):
+        self.watch(fetch="none")
+        ep = {"type": "episode", "id": self.EID, "title": "Ep", "url": "https://cdn.example.invalid/e.mp3",
+              "video": True, "source": "stream"}
+        q = octo.queue_arg({"songs": [ep]})
+        alive = [True]
+        sent = []
+
+        def command(cmd, timeout=2.0):
+            sent.append(cmd)
+            if cmd == ["get_property", "ytdl"]:
+                return {"data": False}
+            if cmd == ["quit"]:
+                alive[0] = False
+            return {"data": None}
+        with mock.patch.object(octo, "mpv_alive", side_effect=lambda: alive[0]), \
+                mock.patch.object(octo, "mpv_command", side_effect=command), \
+                mock.patch.object(octo.subprocess, "Popen") as popen:
+            popen.side_effect = lambda *a, **k: alive.__setitem__(0, True) or mock.Mock()
+            octo.start_queue(None, q, 0)
+        self.assertIn(["quit"], sent)
+        argv = popen.call_args[0][0]
+        self.assertIn("--ytdl=yes", argv)
+        self.assertIn("--script-opts=ytdl_hook-exclude=.", argv)
+
+    def test_the_video_window_streams_only_a_checked_video(self):
+        with self.assertRaises(octo.Fail):
+            octo.run("videowindow", {"videoId": "https://evil.example.invalid/x"})
+        started = []
+        # No window yet: loading into one fails, the new one answers.
+        answer = lambda c, t=2.0: bool(started) if c == ["get_property", "pid"] else False
+        with mock.patch.object(octo, "video_window_command", side_effect=answer), \
+                mock.patch.object(octo.subprocess, "run") as hypr, \
+                mock.patch.object(octo.subprocess, "Popen", side_effect=lambda *a, **k: started.append(1) or mock.Mock()) as popen, \
+                mock.patch.object(octo.os.path, "exists", side_effect=lambda p, real=os.path.exists:
+                                  p.endswith("video.sock") or real(p)):
+            r = octo.run("videowindow", {"videoId": "Aaaaaaaaa01", "start": 60, "corner": "top-left; os.exit()"})
+        self.assertTrue(r["socket"].endswith("/omarchy-octo/video.sock"))
+        argv = popen.call_args[0][0]
+        self.assertEqual(argv[-1], "ytdl://https://www.youtube.com/watch?v=Aaaaaaaaa01")
+        for flag in ("--no-audio", "--no-input-default-bindings", "--script-opts=ytdl_hook-exclude=.",
+                     "--wayland-app-id=omarchy-octo-video", "--start=60"):
+            self.assertIn(flag, argv)
+        # The window's rule: from fixed values only, an unknown corner is the default one.
+        rule = hypr.call_args[0][0][2]
+        self.assertNotIn("os.exit", rule)
+        self.assertIn('"(monitor_w-window_w-40)", "(monitor_h-window_h-40)"', rule)
+
+    def test_the_choice_to_watch_is_kept_with_the_progress(self):
+        save = lambda **a: octo.run("episodeprogress", dict(a, id=self.EID))
+        save(position=100, duration=3028)
+        self.assertEqual(save(video=True), {"id": self.EID, "position": 100.0, "played": False, "video": True})
+        self.assertTrue(save(position=200, duration=3028)["video"])
+        self.assertFalse(save(video=False)["video"])
+        self.assertEqual(save(position=300)["position"], 300.0)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ Item {
   property color foreground: Commons.Color.foreground
   property bool numbered: false       // album pages: track numbers, no covers
   property bool markCurrent: true     // highlight the song playing
+  property bool hideShow: false       // a show's page: its episodes need not name it
 
   signal activated(var row, int index)
   signal menuRequested(var row, int index)
@@ -131,8 +132,8 @@ Item {
           item: rowLoader.modelData.item
           cursor: root.cursorIndex === rowLoader.index
           number: root.numbered && item && item.track > 0 ? item.track : -1
-          hideAlbum: root.numbered
-          current: root.markCurrent && !!root.octo && !!item && item.type === "song" && !!root.octo.current
+          hideAlbum: root.numbered || root.hideShow
+          current: root.markCurrent && !!root.octo && !!item && (item.type === "song" || item.type === "episode") && !!root.octo.current
             && root.octo.current.id === item.id
           onClicked: { root.cursorIndex = rowLoader.index; root.activated(rowLoader.modelData, rowLoader.index) }
           onRightClicked: { root.cursorIndex = rowLoader.index; root.menuRequested(rowLoader.modelData, rowLoader.index) }

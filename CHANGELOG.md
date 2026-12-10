@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.0
+
+- Watch a podcast episode's video. Many shows also post their episodes on YouTube: **Watch video**, in an episode's menu or on Now, finds the episode's upload (its title, from a channel named like the show, about as long). Its sound plays in place of the feed's audio, from the same point, streamed from YouTube within seconds, and its picture shows on Now once downloaded; it can be hidden or pinned like a music video. **Try another video** for a wrong match, **Back to audio** to go back. Where you are is kept in the feed's time, so it holds whichever one plays next. Only on request; the most recent episode video stays on disk, more if Settings says so (**Podcast videos kept on disk**, 1 to 20). If YouTube won't stream it, the episode goes on in the feed's audio.
+- Settings: where videos come from. **Download** (videos download before they play; a watched episode waits for its whole video), **Both** (the default, as above; songs' videos download as before) or **Stream** (nothing is downloaded: songs' and episodes' videos stream in a window of their own, floating in the pinned video's corner, kept in step with the sound; a song's video is still lined up with it).
+- mpv runs `yt-dlp`, but only for the YouTube addresses the widget writes from a video id it checked; a feed's address never goes through it. An mpv started by an earlier version is replaced the first time an episode streams.
+
+## 1.4.0
+
+- Podcasts, a new tab (`6`). Navidrome doesn't implement Subsonic's podcast requests, so the widget reads each show's RSS or Atom feed itself and plays the episodes in its own player, songs and episodes mixed in one queue. Episodes never go to Octo: no likes, scrobbles, keeps or saved queue.
+- Subscribe by pasting a feed address (checked to be a podcast first), by importing an OPML file, or by searching Apple's podcast directory by name. Export your podcasts to `~/podcasts.opml`.
+- New episodes across your shows, and a page for each show: its description, and its episodes newest first with date, length, and played or time left.
+- Episodes pick up where you left off, after a restart too, and count as played past 95%. Mark one played or not played from its menu. Kept on this computer only.
+- Feeds are kept an hour (Refresh all, or a show's menu, reads them again). A feed that can't be read is marked and keeps what was read before; the rest of the list is unaffected.
+- Now shows an episode's show (it opens the show) and artwork, with no like, music video or lyrics.
+
 ## 1.3.0
 
 - Music videos on Now: the song's official video from YouTube plays above it, muted, in step with the music. Found on YouTube Music (its official-video mark, the title, the artist's own channel, views), never an art track, live take, cover or lyric video, and checked to be a moving picture. A video that is another edit than the album's (a longer intro) is lined up with the song by comparing the two recordings. Downloaded with `yt-dlp` and kept in `~/.cache/omarchy-octo/`, the 60 played most recently; the README says what stays on disk. A song by several artists finds its video on any one of their channels ("Joseph" by Falling In Reverse, Corey Taylor & Serj Tankian is posted under Serj Tankian).

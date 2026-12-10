@@ -6,6 +6,9 @@ import "../OctoModel.js" as Model
 
 // The Now tab: the song playing (here, in Octo Player, or last on
 // another device), its controls, and under them the queue or the lyrics.
+// A podcast episode shows its show where a song has its artist (it opens the
+// show) and its date where the album would be; it has no like or lyrics, and
+// its video only once it is watched.
 Item {
   id: root
 
@@ -18,6 +21,7 @@ Item {
 
   readonly property alias results: queueList
   readonly property var track: octo ? octo.current : null
+  readonly property bool isEpisode: Model.isEpisode(track)
   readonly property string source: octo ? octo.source : ""
   readonly property color muted: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
 
@@ -62,7 +66,7 @@ Item {
   property bool lyricsLoading: false
 
   function loadLyrics() {
-    var id = track && track.id ? track.id : ""
+    var id = track && track.id && !isEpisode ? track.id : ""
     if (pane !== "lyrics" || !active || id === lyricsFor) return
     lyricsFor = id
     lyrics = null
@@ -254,14 +258,20 @@ Item {
         LinkText {
           width: parent.width
           text: root.track ? String(root.track.artist || "") : ""
-          linked: !!root.track && !!root.track.artistId
+          linked: !!root.track && (root.isEpisode ? !!root.track.feed : !!root.track.artistId)
           color: root.foreground
           fontSize: Style.font.body
-          onClicked: root.openRequested({ type: "artist", id: root.track.artistId, title: root.track.artist })
+          onClicked: {
+            if (root.isEpisode) root.openRequested({ type: "podcast", id: root.track.showId, feed: root.track.feed,
+                                                    title: root.track.show, cover: root.track.cover })
+            else root.openRequested({ type: "artist", id: root.track.artistId, title: root.track.artist })
+          }
         }
         LinkText {
           width: parent.width
-          text: root.track ? String(root.track.album || "") : ""
+          text: !root.track ? "" : root.isEpisode
+            ? (root.track.date > 0 ? new Date(root.track.date * 1000).toLocaleDateString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat) : "")
+            : String(root.track.album || "")
           linked: !!root.track && !!root.track.albumId
           color: root.muted
           fontSize: Style.font.caption
@@ -323,7 +333,7 @@ Item {
         active: !!root.octo && root.octo.isStarred(root.track)
         tooltipText: root.t("action.like") + " (L)"
         foreground: root.foreground
-        visible: !!root.track && !!root.track.id
+        visible: !!root.track && !!root.track.id && !root.isEpisode
         onClicked: root.octo.toggleStar(root.track)
       }
 
@@ -384,8 +394,19 @@ Item {
           active: !!root.octo && !root.octo.videoHidden
           tooltipText: root.t(root.octo && root.octo.videoHidden ? "video.show" : "video.hide") + " (v)"
           foreground: root.foreground
-          visible: !!root.octo && root.octo.videosEnabled
+          visible: !!root.octo && root.octo.videosEnabled && (!root.isEpisode || root.track.video === true)
           onClicked: root.toggleVideo()
+        }
+        // An episode: watched (its YouTube video, picture and sound) or
+        // listened to (the feed's audio).
+        Button {
+          iconText: "\u{F05C3}"
+          active: root.isEpisode && root.track.video === true
+          tooltipText: root.t(root.isEpisode && root.track.video === true ? "menu.listen" : "menu.watch")
+          foreground: root.foreground
+          visible: root.isEpisode && !!root.octo && root.octo.videosEnabled
+          enabled: !!root.octo && root.octo.episodeVideoBusy === ""
+          onClicked: root.track.video === true ? root.octo.listenToEpisode(root.track) : root.octo.watchEpisode(root.track, false)
         }
         Button {
           iconText: "\u{F01D9}"
@@ -498,7 +519,8 @@ Item {
       wrapMode: Text.WordWrap
       visible: lyricsView.count === 0
       textFormat: Text.PlainText
-      text: root.lyricsLoading ? root.t("state.loading") : !root.track || !root.track.id ? root.t("now.lyricsUnknown") : root.t("now.noLyrics")
+      text: root.lyricsLoading ? root.t("state.loading") : root.isEpisode ? root.t("now.noLyricsEpisode")
+        : !root.track || !root.track.id ? root.t("now.lyricsUnknown") : root.t("now.noLyrics")
       color: root.muted
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall

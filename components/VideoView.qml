@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../OctoModel.js" as Model
 
 // Now's music video: the song's official clip above the player (VideoClip
 // finds it and keeps it in step), its controls on hover (VideoTools), and a
@@ -19,8 +20,14 @@ Item {
   property real maxVideoHeight: width * 9 / 16
 
   readonly property var track: octo ? octo.current : null
-  // Off in the settings, or hidden for now from Now's button.
-  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden
+  // Off in the settings, or hidden for now from Now's button. A podcast
+  // episode has one only once it is watched (or while its video downloads).
+  readonly property bool episode: Model.isEpisode(track)
+  readonly property bool fetching: episode && !!octo && octo.episodeVideoBusy === track.id
+  readonly property bool watched: episode && track.video === true
+  // Streamed, the picture plays in a window of its own (VideoWindow), not here.
+  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && octo.videoSource !== "stream"
+                                 && (!episode || watched || fetching)
   readonly property bool pinned: !!octo && octo.videoPinned
   readonly property alias clip: vclip
 
@@ -56,7 +63,7 @@ Item {
       id: vclip
       anchors.fill: parent
       octo: root.octo
-      active: root.active && root.wanted && !root.pinned
+      active: root.active && root.wanted && !root.pinned && (!root.episode || root.watched)
     }
 
     HoverHandler { id: hover }
@@ -88,17 +95,20 @@ Item {
       textFormat: Text.PlainText
       // Built in the binding, so it follows a change of language.
       text: {
+        if (root.fetching) return root.t("video.downloading")
         if (root.pinned) return root.t("video.pinned")
         var i = vclip.info
         switch (vclip.phase) {
-        case "looking": return root.t("video.looking")
+        case "looking": return root.t(!root.episode ? "video.looking" : root.track.source === "stream" ? "video.pictureLoading" : "video.loading")
         case "none": return root.t(i && i.exhausted ? "video.noneOther" : "video.none")
         case "failed": return root.t("video.failed").arg(vclip.failure)
         case "unplayable": return root.t("video.unplayable")
         case "found":
           if (!i) return ""                              // a new song is starting
           var key = i.sure < 0.3 ? "video.foundUnsure" : Math.abs(i.offset) >= 0.5 ? "video.foundLinedUp" : "video.found"
-          return root.t(key).arg(i.title).arg(i.channel).arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1))
+          var line = root.t(key).arg(i.title).arg(i.channel)
+          // Only "lined up by %3 s" has a third value to fill.
+          return key === "video.foundLinedUp" ? line.arg(Commons.I18n.formatNumber(Math.abs(i.offset), 1)) : line
         }
         return ""
       }
@@ -112,7 +122,7 @@ Item {
       id: action
       anchors.verticalCenter: parent.verticalCenter
       anchors.right: parent.right
-      visible: root.pinned || vclip.phase === "none" || vclip.phase === "failed" || vclip.phase === "unplayable"
+      visible: !root.fetching && (root.pinned || vclip.phase === "none" || vclip.phase === "failed" || vclip.phase === "unplayable")
       iconText: root.pinned ? "\u{F0404}" : "\u{F0450}"
       text: root.t(root.pinned ? "video.unpin" : vclip.phase === "failed" ? "video.retry" : "video.another")
       foreground: root.foreground
