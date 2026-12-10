@@ -1502,10 +1502,17 @@ def enclosure_of(el):
     return ""
 
 
+def has_dtd(data):
+    """A DTD (entities) can only come before the first element; show notes
+    later on may quote "<!DOCTYPE html>" in CDATA, which is harmless."""
+    first = re.search(rb"<[A-Za-z_]", data)
+    return re.search(rb"<!(DOCTYPE|ENTITY)", data[:first.start()] if first else data, re.I) is not None
+
+
 def parse_feed(data, feed_url):
     """A show and its episodes, newest first, out of an RSS or Atom feed.
     Episodes without an http(s) enclosure are left out."""
-    if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I):
+    if has_dtd(data):
         raise Fail("not a podcast feed")
     try:
         root = ET.fromstring(data)
@@ -1729,7 +1736,7 @@ def cmd_opmlimport(args):
             data = f.read(MAX_OPML + 1)
     except OSError:
         raise Fail("no such file")
-    if len(data) > MAX_OPML or re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I):
+    if len(data) > MAX_OPML or has_dtd(data):
         raise Fail("not an OPML file")
     try:
         root = ET.fromstring(data)

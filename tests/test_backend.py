@@ -533,6 +533,12 @@ class PodcastFeeds(unittest.TestCase):
             with self.assertRaises(octo.Fail):
                 octo.parse_feed(bad, FEED)
 
+    def test_show_notes_quoting_a_doctype_still_parse(self):
+        feed = (b'<?xml version="1.0"?><rss><channel><title>S</title><item><guid>g</guid>'
+                b'<description><![CDATA[<!DOCTYPE html><p>notes</p>]]></description>'
+                b'<enclosure url="https://cdn.example.invalid/a.mp3"/></item></channel></rss>')
+        self.assertEqual(len(octo.parse_feed(feed, FEED)[1]), 1)
+
     def test_durations(self):
         for value, secs in [("3600", 3600), ("90.5", 90), ("05:07", 307), ("1:00:00", 3600), ("", 0),
                             ("-5", 0), ("1:2:3:4", 0), ("nan", 0), ("inf", 0), ("abc", 0)]:
