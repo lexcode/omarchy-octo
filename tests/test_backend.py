@@ -390,6 +390,29 @@ class Video(unittest.TestCase):
             self.assertFalse(self.run_video(d, cands, self.SONG)["found"])
             self.assertEqual(self.run_video(d, cands, again)["videoId"], "aaaaaaaaaaa")
 
+    def test_streamed_a_clip_is_found_and_lined_up_never_downloaded(self):
+        cands = self.candidates("stillcover1", "bbbbbbbbbbb")
+        fetch = mock.Mock(side_effect=self.touch)
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_video(d, cands, dict(self.SONG, stream=True), fetch=fetch)
+            self.assertEqual(r["videoId"], "stillcover1")
+            self.assertNotIn("path", r)
+            fetch.assert_not_called()
+            # Downloaded later (another setting), it is checked then: a still
+            # cover goes for the next best.
+            with mock.patch.object(octo, "is_moving", side_effect=lambda p: "stillcover1" not in p):
+                stack = self.cached(d, cands, fetch=self.touch)
+                kept = stack[:3] + stack[4:]                    # all but is_moving's
+                for x in kept:
+                    x.start()
+                try:
+                    r = octo.cmd_video(self.SONG, None)
+                finally:
+                    for x in reversed(kept):
+                        x.stop()
+            self.assertEqual(r["videoId"], "bbbbbbbbbbb")
+            self.assertTrue(r["path"].endswith(".mp4"))
+
     def test_a_song_whose_length_is_unknown_is_not_lined_up_yet(self):
         cands = [dict(clip("Equalize (Clipe Oficial)", duration=255), id="aaaaaaaaaaa", score=9.0)]
         line_up = mock.Mock(return_value=(20.0, 0.8))
@@ -844,6 +867,29 @@ class EpisodeVideo(unittest.TestCase):
         argv = popen.call_args[0][0]
         self.assertIn("--ytdl=yes", argv)
         self.assertIn("--script-opts=ytdl_hook-exclude=.", argv)
+
+    def test_the_video_window_streams_only_a_checked_video(self):
+        with self.assertRaises(octo.Fail):
+            octo.run("videowindow", {"videoId": "https://evil.example.invalid/x"})
+        started = []
+        # No window yet: loading into one fails, the new one answers.
+        answer = lambda c, t=2.0: bool(started) if c == ["get_property", "pid"] else False
+        with mock.patch.object(octo, "video_window_command", side_effect=answer), \
+                mock.patch.object(octo.subprocess, "run") as hypr, \
+                mock.patch.object(octo.subprocess, "Popen", side_effect=lambda *a, **k: started.append(1) or mock.Mock()) as popen, \
+                mock.patch.object(octo.os.path, "exists", side_effect=lambda p, real=os.path.exists:
+                                  p.endswith("video.sock") or real(p)):
+            r = octo.run("videowindow", {"videoId": "Aaaaaaaaa01", "start": 60, "corner": "top-left; os.exit()"})
+        self.assertTrue(r["socket"].endswith("/omarchy-octo/video.sock"))
+        argv = popen.call_args[0][0]
+        self.assertEqual(argv[-1], "ytdl://https://www.youtube.com/watch?v=Aaaaaaaaa01")
+        for flag in ("--no-audio", "--no-input-default-bindings", "--script-opts=ytdl_hook-exclude=.",
+                     "--wayland-app-id=omarchy-octo-video", "--start=60"):
+            self.assertIn(flag, argv)
+        # The window's rule: from fixed values only, an unknown corner is the default one.
+        rule = hypr.call_args[0][0][2]
+        self.assertNotIn("os.exit", rule)
+        self.assertIn('"(monitor_w-window_w-40)", "(monitor_h-window_h-40)"', rule)
 
     def test_the_choice_to_watch_is_kept_with_the_progress(self):
         save = lambda **a: octo.run("episodeprogress", dict(a, id=self.EID))

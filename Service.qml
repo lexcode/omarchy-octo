@@ -1098,12 +1098,13 @@ Item {
       // when the sound streams.
       request("episodevideo", { id: track.id, title: track.title, show: track.show || track.artist || "",
                                 duration: Math.round(track.duration || 0), height: videoHeight,
-                                fetch: track.source === "stream" ? "v" : "av" }, cb)
+                                fetch: videoSource === "stream" ? "none" : track.source === "stream" ? "v" : "av" }, cb)
       return
     }
     var args = { artist: track.artist || "", title: track.title || "", id: track.id || "",
                  duration: Math.round(duration), height: videoHeight, keep: videoKeep }
     if (extra && extra.refresh) args.refresh = true
+    if (videoSource === "stream") args.stream = true
     request("video", args, cb)
   }
 
@@ -1136,6 +1137,15 @@ Item {
     id: unpinTimer
     interval: 3000
     onTriggered: if (!root.hasMedia) root.videoPinned = false
+  }
+
+  // Streamed (the settings' Stream), the video plays in a window of its own.
+  property bool videoWindowOpen: false
+  LazyLoader {
+    active: root.videosEnabled && root.videoSource === "stream"
+    source: Qt.resolvedUrl("components/VideoWindow.qml")
+    onItemChanged: if (item) item.octo = root
+    onActiveChanged: if (!active) root.videoWindowOpen = false
   }
 
   LazyLoader {
@@ -1190,7 +1200,7 @@ Item {
     interval: 1000
     repeat: true
     // A pinned video follows the position too, panel closed or not.
-    running: (root.watchers > 0 || root.videoPinned) && root.playing
+    running: (root.watchers > 0 || root.videoPinned || root.videoWindowOpen) && root.playing
     triggeredOnStart: true
     onTriggered: {
       if (root.source === "local") root.send(["get_property", "time-pos"], root.reqPosition)

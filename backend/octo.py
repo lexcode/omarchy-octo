@@ -398,12 +398,13 @@ def call(cfg, endpoint, **params):
 # --- mpv ---------------------------------------------------------------------
 
 
-def mpv_command(command, timeout=2.0):
-    """Send one command to the running mpv; None when no mpv answers."""
+def mpv_command(command, timeout=2.0, path=None):
+    """Send one command to the running mpv (the player, or the one at
+    `path`); its answer, or None when no mpv answers."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
-        s.connect(socket_path())
+        s.connect(path or socket_path())
         s.sendall((json.dumps({"command": command, "request_id": 1}) + "\n").encode())
         buf = b""
         deadline = time.monotonic() + timeout
@@ -1317,6 +1318,9 @@ def cmd_video(args, cfg):
     height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
     keep = setting_number(args.get("keep"), VIDEO_KEEP, VIDEO_KEEP_MIN, 1000)
     refresh = bool(args.get("refresh"))
+    # Streamed (the settings' Stream): found and lined up, never downloaded,
+    # so not checked to be a moving picture either.
+    stream = args.get("stream") is True
     folder = os.path.join(cache_dir(), "videos")
     private_dir(cache_dir())
     private_dir(folder)
@@ -1324,12 +1328,28 @@ def cmd_video(args, cfg):
         path, cache = video_cache()
         hit = cache.get(key)
         valid = isinstance(hit, dict) and hit.get("v") == 2
+        if valid and not stream and hit.get("unchecked") and hit.get("found"):
+            # Found while streaming: checked now it is downloaded, and a
+            # still cover is turned down for the next best.
+            mp4 = fetch_video(folder, hit["videoId"], height)
+            if is_moving(mp4):
+                hit.pop("unchecked")
+            else:
+                os.unlink(mp4)
+                hit["rejected"] = list(hit.get("rejected") or []) + [hit["videoId"]]
+                hit["tried"] = []
+                refresh = True
         if not valid or refresh:
             skip = []
             if valid and refresh and not hit.get("exhausted"):
                 skip = list(dict.fromkeys(list(hit.get("rejected") or []) + list(hit.get("tried") or [])))
             hit = {"v": 2, "found": False, "at": time.time(), "tried": [], "rejected": skip}
             for c in find_candidates(artist, title, duration, skip):
+                if stream:
+                    hit["tried"].append(c["id"])
+                    hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["artist"],
+                               videoDuration=c["duration"], score=c["score"], unchecked=True)
+                    break
                 mp4 = fetch_video(folder, c["id"], height)
                 hit["tried"].append(c["id"])
                 if is_moving(mp4):
@@ -1350,10 +1370,94 @@ def cmd_video(args, cfg):
                     hit["offset"], hit["sure"] = 0.0, 1.0
                 elif song_id:
                     hit["offset"], hit["sure"] = line_up(cfg, song_id, hit["videoId"], vdur - duration)
-            result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0),
-                          path=fetch_video(folder, hit["videoId"], height))
+            result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0))
+            if not stream:
+                result["path"] = fetch_video(folder, hit["videoId"], height)
         save_video_hit(path, key, hit)
     return result
+
+
+# --- the video window -----------------------------------------------------------
+# With the settings' Stream, nothing is downloaded: the picture plays in an
+# mpv window of its own, streamed through yt-dlp, muted, and the shell keeps
+# it in step over its socket. A Hyprland rule, added as it opens, floats it
+# in the corner the pinned video uses, over every window, without taking
+# the focus. Keys in it do nothing: a stray Space or q would set it apart
+# from the sound.
+
+VIDEO_WINDOW_CLASS = "omarchy-octo-video"
+VIDEO_WINDOW_TITLE = "Octo video"
+VIDEO_WINDOW_SIZE = (480, 270)
+VIDEO_WINDOW_MOVE = {
+    "top-left": ("40", "(monitor_h*0.04)"),
+    "top-right": ("(monitor_w-window_w-40)", "(monitor_h*0.04)"),
+    "bottom-left": ("40", "(monitor_h-window_h-40)"),
+    "bottom-right": ("(monitor_w-window_w-40)", "(monitor_h-window_h-40)"),
+}
+
+
+def video_window_rule(corner):
+    """The window's Hyprland rule, named, so adding it again replaces it.
+    Built only from the fixed values above."""
+    x, y = VIDEO_WINDOW_MOVE.get(corner, VIDEO_WINDOW_MOVE["bottom-right"])
+    rule = ('hl.window_rule({ name = "%s", match = { class = "^%s$" }, float = true, pin = true, '
+            'size = { %d, %d }, keep_aspect_ratio = true, no_initial_focus = true, move = { "%s", "%s" } })'
+            % (VIDEO_WINDOW_CLASS, VIDEO_WINDOW_CLASS, VIDEO_WINDOW_SIZE[0], VIDEO_WINDOW_SIZE[1], x, y))
+    try:
+        subprocess.run(["hyprctl", "eval", rule], capture_output=True, timeout=5)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass                                   # not Hyprland: an ordinary window
+
+
+def video_socket_path():
+    return os.path.join(runtime_dir(), "video.sock")
+
+
+def video_window_command(command, timeout=2.0):
+    """One command to the video window's mpv: True once it did it."""
+    r = mpv_command(command, timeout, video_socket_path())
+    return bool(r) and r.get("error") == "success"
+
+
+def cmd_videowindow(args):
+    """Shows a video in the window, `start` seconds in, paused (the shell
+    starts it in step), or closes the window (`close`)."""
+    if args.get("close"):
+        video_window_command(["quit"])
+        return {}
+    url = youtube_stream(args.get("videoId"))
+    height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    start = number(args.get("start"), 0, 48 * 3600)
+    if video_window_command(["loadfile", url, "replace", -1, "start=%d,pause=yes" % start]):
+        return {"socket": video_socket_path()}
+    # A window that wouldn't load it is replaced: a new one starts with it.
+    if video_window_command(["get_property", "pid"], 0.5):
+        video_window_command(["quit"])
+        deadline = time.monotonic() + 3
+        while video_window_command(["get_property", "pid"], 0.5) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    private_dir(runtime_dir())
+    try:
+        os.unlink(video_socket_path())
+    except FileNotFoundError:
+        pass
+    video_window_rule(args.get("corner"))
+    proc = subprocess.Popen(
+        ["mpv", "--no-terminal", "--idle=yes", "--force-window=yes", "--keep-open=yes",
+         "--ytdl=yes", "--script-opts=ytdl_hook-exclude=.", "--ytdl-format=" + video_format(height) + "/b",
+         "--no-audio", "--osc=no", "--no-input-default-bindings", "--input-vo-keyboard=no",
+         "--title=" + VIDEO_WINDOW_TITLE, "--wayland-app-id=" + VIDEO_WINDOW_CLASS,
+         "--input-ipc-server=" + video_socket_path(),
+         "--start=%d" % start, "--pause=yes", url],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if os.path.exists(video_socket_path()) and video_window_command(["get_property", "pid"], 0.5):
+            return {"socket": video_socket_path()}
+        time.sleep(0.1)
+    raise Fail("mpv did not start")
 
 
 def cmd_videooffset(args, cfg):
@@ -2120,7 +2224,7 @@ OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_l
            "podcasts": cmd_podcasts, "podcast": cmd_podcast, "subscribe": cmd_subscribe,
            "unsubscribe": cmd_unsubscribe, "opmlimport": cmd_opmlimport, "opmlexport": cmd_opmlexport,
            "podcastsearch": cmd_podcastsearch, "episodeprogress": cmd_episodeprogress,
-           "episodevideo": cmd_episodevideo}
+           "episodevideo": cmd_episodevideo, "videowindow": cmd_videowindow}
 
 COMMANDS = {
     "ping": cmd_ping,

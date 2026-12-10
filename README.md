@@ -120,19 +120,22 @@ The widget looks for the song's own video on YouTube Music and plays it above th
 
 ![The Settings section: music videos on, 360p quality, 30 videos kept on disk](preview-settings.png)
 
-The gear at the end of the panel's tabs opens Settings: music videos on or off, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
+The gear at the end of the panel's tabs opens Settings: music videos on or off, where they come from, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
 
 ```json
-{ "id": "lexcode.octo", "videos": false, "videoHeight": 720, "videoKeep": 60 }
+{ "id": "lexcode.octo", "videos": false, "videoSource": "both", "videoHeight": 720, "videoKeep": 60 }
 ```
 
 | Key | Default | |
 | --- | --- | --- |
 | `videos` | `true` | Off, nothing is looked up on YouTube or downloaded, and Now shows no video. |
+| `videoSource` | `both` | Where videos come from. `download`: downloaded before they play; a watched podcast episode waits for its whole video. `both`: a watched episode's sound streams from YouTube at once while its picture downloads for Now; songs' videos download as with `download`, their sound being Octo's anyway. `stream`: nothing is downloaded; the video streams in a window of its own, floating over the others in the pinned video's corner, and a watched episode's sound streams too. A song's streamed video is still lined up with it (its sound is fetched for that and dropped) but can't be checked to be more than a still cover. A change applies to what plays next. |
 | `videoHeight` | `480` | 240 to 1080. A video already downloaded at another quality is downloaded again at the new one when it plays next. |
 | `videoKeep` | `60` | 5 to 500, the ones played most recently. |
 
-What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk.
+What leaves the computer: the artist and title, to YouTube Music, and the downloads or streams from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk (streamed, a few seconds each time).
+
+mpv runs `yt-dlp` only for the YouTube addresses the widget writes itself, from a video id it checked (`ytdl://https://www.youtube.com/watch?v=…`); every other address, a feed's included, is excluded from it.
 
 ### What stays on disk
 
@@ -152,13 +155,13 @@ Octo passes podcast requests on to Navidrome, and Navidrome doesn't implement th
 - **Play.** Enter plays an episode on its own; `n` and `a` put it next or at the end of the queue, songs and episodes mixed. Play on a show's page plays its newest episode you haven't played. On Now, the show stands where the artist would (click it for the show) and the episode's artwork is the cover.
 - **Pick up where you left off.** Where you are in each episode is saved as it plays, on pause, on skip and on stop, and an episode starts from there next time, after a restart too. Past 95% it counts as played. The menu (`m`) marks one played or not played. This is kept on this computer only.
 - **Feeds** are read again after an hour, or now with **Refresh all** or a show's menu. A feed that can't be read keeps the episodes read before and says so; the rest of the list is unaffected.
-- **Watch video.** Many shows also post each episode on YouTube. **Watch video**, in an episode's menu or the YouTube button on Now, looks for it there: an upload with the episode's title, from a channel named like the show ("Byte Talk" for "Byte Talk - A Weekly Show About Code"), about as long as the episode. It is downloaded whole, picture and sound, which takes a few minutes for an hour-long one, and then it plays in place of the feed's audio, from the same point, with the picture on Now (it can be hidden or pinned like a music video). The feed's audio and the video carry different ads, so the two can't be played in step: the video's sound is the one you hear. **Try another video** turns a wrong match down for the next best; **Back to audio** returns to the feed's audio, from the same point. The episode is watched each time it plays until then. Only asked for: no episode is looked up on its own.
+- **Watch video.** Many shows also post each episode on YouTube. **Watch video**, in an episode's menu or the YouTube button on Now, looks for it there: an upload with the episode's title, from a channel named like the show ("Byte Talk" for "Byte Talk - A Weekly Show About Code"), about as long as the episode. Its sound then plays in place of the feed's audio, from the same point. By default (**Both**, in [Settings](#settings)) the sound streams from YouTube within seconds and the picture shows on Now once it has downloaded, about half a minute for an hour at 480p; it can be hidden or pinned like a music video. With **Download** the whole video, picture and sound, downloads first, a few minutes for an hour-long one; with **Stream** nothing is downloaded and the picture plays in its own window. If YouTube won't stream it, the episode goes on in the feed's audio. The feed's audio and the video carry different ads, so the two can't be played in step: the video's sound is the one you hear. **Try another video** turns a wrong match down for the next best; **Back to audio** returns to the feed's audio, from the same point. The episode is watched each time it plays until then. Only asked for: no episode is looked up on its own.
 
 What leaves the computer: requests to each show's feed host, for its feed, artwork and episodes, and the words you search for, to Apple (`itunes.apple.com`). Feed contents are treated as untrusted: only `http`/`https` addresses are followed or played, text is shown as plain text, and a feed or picture over a size limit is refused.
 
-What leaves the computer for **Watch video**: the show's name and the episode's title, searched on YouTube, and the download of the video found, both with `yt-dlp`.
+What leaves the computer for **Watch video**: the show's name and the episode's title, searched on YouTube, and the stream or download of the video found, all with `yt-dlp`.
 
-On disk: your podcasts in `~/.config/omarchy-octo/podcasts.json` and where you are in each episode in `~/.config/omarchy-octo/podcast-progress.json` (both mode 600); read feeds in `~/.cache/omarchy-octo/podcasts/`, and artwork with the covers. Episode videos are in `~/.cache/omarchy-octo/episode-videos/` (at 480p, a few hundred MB an hour), only the 3 played most recently, and which video each episode has in `episode-videos.json`.
+On disk: your podcasts in `~/.config/omarchy-octo/podcasts.json` and where you are in each episode in `~/.config/omarchy-octo/podcast-progress.json` (both mode 600); read feeds in `~/.cache/omarchy-octo/podcasts/`, and artwork with the covers. Episode videos are in `~/.cache/omarchy-octo/episode-videos/` (at 480p, about 170 MB an hour for the picture alone, more with the sound), only the 3 most recent, and which video each episode has in `episode-videos.json`.
 
 ## Keybindings and scripts
 
