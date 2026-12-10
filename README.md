@@ -95,6 +95,8 @@ Click the bar widget for the panel, middle-click to play or pause, scroll to ski
 | `s` / `r` | Shuffle / repeat |
 | `x`, `J` `K` | Remove from the queue, move it down / up |
 | `y` | Queue or lyrics |
+| `v` | Hide or show the video on Now |
+| `[` / `]` | Move the video back / ahead half a second |
 | `c` | Play here |
 | `Esc` | Close the menu, go back, close |
 
@@ -102,17 +104,36 @@ Songs and albums found online carry a globe; one you kept shows a check until it
 
 ## Music videos
 
-With the Now tab open, the widget looks for the song's own video on YouTube Music and plays it above the song, muted, while the sound keeps coming from your server.
+The widget looks for the song's own video on YouTube Music and plays it above the song on Now, muted, while the sound keeps coming from your server. It is fetched as the song starts, and the next one in the queue with it, so the video is ready by the time you open the panel.
 
 - **The official one.** A video counts when YouTube Music marks it as an official music video, or its title says so ("Official Video", "Clipe Oficial"), from the artist's own channel (for a song by several artists, any one of theirs) and with the most views. Art tracks, a still cover over the song, are left out, as are live takes, covers, lyric videos and remixes. Every download is checked to be a moving picture; a still cover is dropped for the next best.
 - **In step.** An official video is often another edit than the album's (a longer intro), so when the lengths differ the widget compares how the two recordings get louder and quieter and plays the video that many seconds ahead. It shows under the video ("lined up by 20.6 s"), or that it may be out of sync. Pause, seek and skip, and the video follows.
 - **No video, nothing shown.** A song without an official video shows a line saying so, and the queue keeps the room.
+- **Not the right one?** **Another video** (on hover, or beside "No official video") turns that one down for the next best. Once none is left it says so, and trying again starts over from the best.
+- **Out of step?** The arrows on hover, or `[` and `]`, move the video back or ahead half a second, and the song keeps that. When the widget isn't sure it lined a video up, the controls stay up and say so.
+- **On YouTube.** The YouTube button opens the clip in your browser, where the song is.
+- **Hide it.** The video button beside the song's menu, or `v`, hides it for now; it is still fetched, so showing it again is instant.
+- **Pin it.** The pin, on hover, puts the video in a corner of the screen, over every window, and it stays there when the panel closes. It plays each song's video as it starts and hides for a song that has none. On hover: the same controls, the next corner, and unpin. It goes away when the music stops. `omarchy-shell octo pinVideo` pins or unpins it from a keybinding, and `omarchy-shell octo videoCorner` moves it.
+
+### Settings
+
+The gear at the end of the panel's tabs opens Settings: music videos on or off, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
+
+```json
+{ "id": "lexcode.octo", "videos": false, "videoHeight": 720, "videoKeep": 60 }
+```
+
+| Key | Default | |
+| --- | --- | --- |
+| `videos` | `true` | Off, nothing is looked up on YouTube or downloaded, and Now shows no video. |
+| `videoHeight` | `480` | 240 to 1080. A video already downloaded at another quality is downloaded again at the new one when it plays next. |
+| `videoKeep` | `60` | 5 to 500, the ones played most recently. |
 
 What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; after that it plays from disk.
 
 ### What stays on disk
 
-- **Videos**, in `~/.cache/omarchy-octo/videos/`, one `.mp4` a song (480p, no sound, about 10 MB). The 60 played most recently are kept, about 600 MB at most: each time one plays it counts as new again, and when a song is looked up for the first time the rest are deleted. There is no time limit; a video you play often stays.
+- **Videos**, in `~/.cache/omarchy-octo/videos/`, one `.mp4` a song (at 480p, no sound, about 10 MB; at 1080p about four times that). The 60 played most recently are kept (see [Settings](#settings)), about 600 MB at 480p: each time one plays it counts as new again, and when a song is looked up for the first time the rest are deleted. There is no time limit; a video you play often stays.
 - **Dropped at once**: a download that turns out to be a still cover, and the sound fetched to line a video up, which only lives in a temporary folder.
 - **Matches**, in `~/.cache/omarchy-octo/videos.json`: for each song, which video it is (or that it has none) and how far it is lined up, a few hundred bytes each, never trimmed. A song whose video was deleted downloads it again without searching.
 
@@ -135,6 +156,8 @@ Any key works; check what's free with `omarchy menu keybindings --print`. The sa
 omarchy-shell octo playPause          # also: next, previous, stop, shuffle, continueHere
 omarchy-shell octo volumeUp           # or volumeDown: 5% a press
 omarchy-shell octo setVolume 40       # 0-100
+omarchy-shell octo pinVideo           # pin the music video to the screen, or unpin it
+omarchy-shell octo videoCorner        # move the pinned video to the next corner
 omarchy-shell octo status             # what plays, as JSON
 ```
 

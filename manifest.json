@@ -20,7 +20,10 @@
     "defaultSection": "right",
     "defaults": {
       "showTitle": true,
-      "maxLabelWidth": 200
+      "maxLabelWidth": 200,
+      "videos": true,
+      "videoHeight": 480,
+      "videoKeep": 60
     },
     "schema": [
       {
@@ -39,6 +42,33 @@
         "max": 600,
         "step": 10,
         "defaultValue": 200
+      },
+      {
+        "key": "videos",
+        "type": "boolean",
+        "label": "Music videos",
+        "description": "Play the song's official video on Now. Off, nothing is looked up on YouTube or downloaded.",
+        "defaultValue": true
+      },
+      {
+        "key": "videoHeight",
+        "type": "integer",
+        "label": "Video quality (lines)",
+        "description": "The most lines a video is downloaded with: 480 is light, 1080 sharp and about four times the size.",
+        "min": 240,
+        "max": 1080,
+        "step": 120,
+        "defaultValue": 480
+      },
+      {
+        "key": "videoKeep",
+        "type": "integer",
+        "label": "Videos kept on disk",
+        "description": "The videos played most recently stay in ~/.cache/omarchy-octo/videos; older ones are deleted.",
+        "min": 5,
+        "max": 500,
+        "step": 5,
+        "defaultValue": 60
       }
     ]
   }

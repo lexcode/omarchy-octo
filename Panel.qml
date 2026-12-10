@@ -24,7 +24,8 @@ import "OctoModel.js" as Model
 // online) · R radio from the
 // song · A go to artist · o go to album · m / . the row's menu · s shuffle ·
 // r repeat · x remove from the queue · J / K move it down / up · y queue or
-// lyrics · c continue here · Esc close the menu, leave the page, close.
+// lyrics · v hide or show the video · [ / ] move the video back / ahead ·
+// c continue here · Esc close the menu, leave the page, close.
 Panel {
   id: root
   moduleName: Model.PLUGIN_ID
@@ -189,6 +190,11 @@ Panel {
     if (action === "bottom") { if (list) list.toBottom(); return }
     if (action === "left" || action === "right") { horizontal(action === "right" ? 1 : -1); return }
     if (action === "pane") { if (tab === "now" && !page) nowView.cyclePane(); return }
+    if (action === "video") { if (tab === "now" && !page) nowView.toggleVideo(); return }
+    if (action === "videoBack" || action === "videoAhead") {
+      if (tab === "now" && !page) nowView.nudgeVideo(action === "videoAhead" ? 1 : -1)
+      return
+    }
     if (action === "continueHere") { octo.continueHere(); return }
     if (action === "repeat") { octo.cycleRepeat(); return }
     if (action === "shuffle") {
@@ -222,6 +228,22 @@ Panel {
       var qc = nowQueueCursor()
       openMenu({ item: it, queueIndex: qc >= 0 && cursorRowItem() === it ? qc : -1 })
     }
+  }
+
+  // Writes setting changes to the widget's entry in shell.json, as Omarchy's
+  // own panels do. Applied here and on the widget first, so the panel redraws
+  // on the click and the widget does not write a stale copy back; the bar
+  // hands the saved entry to the service. Without a writable entry (the widget
+  // is not in the layout) it holds for the session.
+  function persistSettings(values) {
+    var entry = { id: root.moduleName }
+    for (var existing in root.settings) if (existing !== "id") entry[existing] = root.settings[existing]
+    for (var key in values) entry[key] = values[key]
+    root.settings = entry
+    if (root.hostWidget && "settings" in root.hostWidget) root.hostWidget.settings = entry
+    else if (root.octo) root.octo.applySettings(entry)
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
+      root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
   function errorText(code) {
@@ -287,7 +309,7 @@ Panel {
         Row {
           id: probe
           visible: false
-          readonly property real labelsWidth: implicitWidth + Style.space(44)
+          readonly property real labelsWidth: implicitWidth + Style.space(44) + Style.space(40)
           spacing: Style.space(4)
           Repeater {
             model: root.tabs
@@ -323,6 +345,16 @@ Panel {
               onClicked: root.setTab(modelData.key)
             }
           }
+        }
+
+        Button {
+          anchors.right: parent.right
+          anchors.verticalCenter: tabRow.verticalCenter
+          iconText: "\u{F0493}"
+          tooltipText: strings.t("tab.settings")
+          selected: root.tab === "settings" && !root.page
+          foreground: root.fg
+          onClicked: root.setTab("settings")
         }
       }
 
@@ -400,6 +432,16 @@ Panel {
             onActivated: function(row, i) { root.activateRow(searchView, row, i) }
             onMenuRequested: function(row, i) { root.openMenu({ item: row.item }) }
             onLeftField: keyCatcher.forceActiveFocus()
+          }
+
+          SettingsView {
+            id: settingsView
+            anchors.fill: parent
+            visible: root.tab === "settings" && !root.page
+            octo: root.octo
+            tr: strings
+            foreground: root.fg
+            onChangeRequested: function(values) { root.persistSettings(values) }
           }
 
           LibraryView {
