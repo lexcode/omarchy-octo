@@ -2,7 +2,7 @@
 
 Your [Octo](https://github.com/winters27/octo) music server in the Omarchy bar.
 
-![The Octo panel open under its bar widget: the song playing, its controls and the queue](preview.png)
+![The Octo panel open under its bar widget: the song's music video playing above it, its controls and the queue](preview.png)
 
 ## Features
 
@@ -116,6 +116,8 @@ The widget looks for the song's own video on YouTube Music and plays it above th
 - **Pin it.** The pin, on hover, puts the video in a corner of the screen, over every window, and it stays there when the panel closes. It plays each song's video as it starts and hides for a song that has none. On hover: the same controls, the next corner, and unpin. It goes away when the music stops. `omarchy-shell octo pinVideo` pins or unpins it from a keybinding, and `omarchy-shell octo videoCorner` moves it.
 
 ### Settings
+
+![The Settings section: music videos on, 360p quality, 30 videos kept on disk](preview-settings.png)
 
 The gear at the end of the panel's tabs opens Settings: music videos on or off, their quality, and how many stay on disk. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
 
