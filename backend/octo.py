@@ -32,7 +32,10 @@ private playlist file or over the private socket, never on a command line.
 """
 
 import array
+import datetime
+import email.utils
 import hashlib
+import html
 import json
 import math
 import operator
@@ -49,6 +52,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 CLIENT = "omarchy-octo"
@@ -345,12 +349,25 @@ class SameServer(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SameServer)
 
 
-def fetch(url, limit, headers=None):
+class WebOnly(urllib.request.HTTPRedirectHandler):
+    """Podcast feeds and their images move between hosts (feed proxies,
+    CDNs) and carry no token: any redirect is followed, but only to http(s)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise Fail("feed unreachable")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+WEB_OPENER = urllib.request.build_opener(WebOnly)
+
+
+def fetch(url, limit, headers=None, opener=None):
     hdrs = {"User-Agent": CLIENT}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, headers=hdrs)
     try:
-        with OPENER.open(req, timeout=TIMEOUT) as resp:
+        with (opener or OPENER).open(req, timeout=TIMEOUT) as resp:
             data = resp.read(limit + 1)
             ctype = resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
@@ -427,6 +444,12 @@ def private_dir(path):
     os.chmod(path, 0o700)
 
 
+def stream_url(cfg, s):
+    """A song streams from Octo; a podcast episode from its own enclosure
+    URL, checked to be http(s) when it came in (episode())."""
+    return s["url"] if s.get("type") == "episode" else api_url(cfg, "stream", {"id": s["id"]})
+
+
 def entry_line(s):
     title = "%s - %s" % (s["artist"], s["title"]) if s.get("artist") else s["title"]
     return "#EXTINF:%d,%s" % (s.get("duration") or -1, title.replace(",", " "))
@@ -457,7 +480,7 @@ def _start_queue(cfg, queue, index):
     lines = ["#EXTM3U"]
     for s in queue:
         lines.append(entry_line(s))
-        lines.append(api_url(cfg, "stream", {"id": s["id"]}))
+        lines.append(stream_url(cfg, s))
     write_private(playlist_file, "\n".join(lines) + "\n")
     persist_queue(queue)
 
@@ -745,7 +768,15 @@ def cmd_explore(_args, cfg):
     return {"sections": [s for s in shelves if s]}
 
 
+def not_episode(value):
+    """Episodes are the widget's own: never starred, scrobbled or kept on Octo."""
+    if is_episode_id(value):
+        raise Fail("not a song")
+    return value
+
+
 def cmd_star(args, cfg):
+    not_episode(args.get("id"))
     kind = args.get("kind") or "song"
     field = {"song": "id", "album": "albumId", "artist": "artistId"}.get(kind)
     if not field:
@@ -775,6 +806,8 @@ def cmd_lyrics(args, cfg):
 
 def cmd_cover(args, cfg):
     cid = safe_id(args.get("id"))
+    if cid.startswith(IMAGE_PREFIX):
+        return podcast_image(cid)
     size = 512 if number(args.get("size")) > 160 else 160
     folder = os.path.join(cache_dir(), "covers")
     private_dir(cache_dir())
@@ -804,7 +837,7 @@ def prune(folder, limit):
 
 
 def cmd_scrobble(args, cfg):
-    call(cfg, "scrobble", id=safe_id(args.get("id")), submission="true" if args.get("played") else "false")
+    call(cfg, "scrobble", id=safe_id(not_episode(args.get("id"))), submission="true" if args.get("played") else "false")
     return {}
 
 
@@ -826,7 +859,7 @@ def cmd_playqueue(_args, cfg):
 
 def cmd_savequeue(args, cfg):
     queue = [maybe_id(i) for i in as_list(args.get("ids"))]
-    queue = [i for i in queue if i]
+    queue = [i for i in queue if i and not is_episode_id(i)]
     index = number(args.get("index"), 0, len(queue))
     # A window around the song playing keeps the request well under URL limits.
     start = max(0, index - 50)
@@ -841,10 +874,14 @@ def cmd_savequeue(args, cfg):
 
 
 def queue_arg(args, key="songs"):
+    """The queue as the shell sent it: songs and podcast episodes, mixed."""
     queue = []
     for s in as_list(args.get(key))[:MAX_QUEUE]:
         if isinstance(s, dict):
-            fixed = song(dict(s, coverArt=s.get("cover"), isExternal=s.get("external") is True))
+            if s.get("type") == "episode":
+                fixed = episode_arg(s)
+            else:
+                fixed = song(dict(s, coverArt=s.get("cover"), isExternal=s.get("external") is True))
             if fixed:
                 queue.append(fixed)
     return queue
@@ -877,7 +914,7 @@ def _enqueue(args, cfg):
     index = number(args.get("index"), 0, len(queue))
     at = index + 1 if args.get("mode") == "next" else len(queue)
     for i, s in enumerate(adding):
-        mpv_command(["loadfile", api_url(cfg, "stream", {"id": s["id"]}), "insert-at", at + i])
+        mpv_command(["loadfile", stream_url(cfg, s), "insert-at", at + i])
     queue = queue[:at] + adding + queue[at:]
     persist_queue(queue[:MAX_QUEUE])
     return {"queue": queue[:MAX_QUEUE], "index": index, "started": False}
@@ -1298,8 +1335,535 @@ def cmd_videooffset(args, cfg):
     return {"offset": offset, "sure": 1.0}
 
 
-# Commands that need no server config.
-OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue}
+# --- podcasts --------------------------------------------------------------------
+# Octo hands the Subsonic podcast endpoints to Navidrome, which answers them
+# all with 501, so podcasts live here: subscriptions are a list of feed URLs
+# beside the config, feeds are fetched straight from their hosts and read
+# here, and episodes play in the same mpv from their enclosure URL. Nothing
+# about them ever goes to Octo. Feeds are untrusted: every value is bounded,
+# URLs must be http(s), and a document with a DTD is refused.
+
+FEED_TTL = 3600              # seconds a fetched feed is used before it is fetched again
+FEED_RETRY = 600             # seconds before a feed that failed is tried again
+MAX_FEED = 16 * 1024 * 1024
+MAX_OPML = 2 * 1024 * 1024
+MAX_FEEDS = 500
+MAX_EPISODES = 300           # newest kept per show
+MAX_LATEST = 50
+MAX_URL = 2000
+MAX_PROGRESS = 5000
+PLAYED_AT = 0.95             # past this much of an episode, it counts as played
+IMAGE_PREFIX = "pimg-"
+ITUNES_SEARCH = "https://itunes.apple.com/search?"
+PODCAST_LOCK = threading.Lock()
+
+
+def podcast_file(name):
+    """Subscriptions and progress sit beside the config, not in the cache:
+    clearing the cache must not lose them."""
+    return os.path.join(os.path.dirname(config_path()), name)
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    private_dir(os.path.dirname(path))
+    write_private(path, json.dumps(data))
+
+
+def web_url(value):
+    """An http(s) URL from a feed or the listener, or "" for anything else.
+    Never truncated: a cut URL would just fail to play."""
+    s = str(value or "").strip().replace(" ", "%20")
+    if not s or len(s) > MAX_URL or any(ord(c) < 33 or ord(c) == 127 for c in s):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(s)
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return ""
+    return s
+
+
+def hashed(prefix, *parts):
+    return prefix + hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+def is_episode_id(value):
+    return str(value or "").startswith("ep-")
+
+
+def web_fetch(url, limit):
+    """fetch() for feeds, images and search: any http(s) host, with errors of
+    their own (fetch's "auth failed" and "unreachable" are about Octo)."""
+    url = web_url(url)
+    if not url:
+        raise Fail("bad feed address")
+    try:
+        return fetch(url, limit, opener=WEB_OPENER)
+    except Fail as e:
+        raise Fail("feed too large" if str(e) == "response too large" else "feed unreachable")
+
+
+def plain_text(value, limit=MAX_TEXT):
+    """Show notes come as HTML: tags dropped, entities read, spaces collapsed."""
+    s = re.sub(r"<[^>]*>", " ", str(value or "")[:20000])
+    return text(re.sub(r"\s+", " ", html.unescape(s)).strip(), limit)
+
+
+def parse_duration(value):
+    """itunes:duration: seconds, MM:SS or HH:MM:SS; 0 when unreadable."""
+    s = str(value or "").strip()
+    try:
+        parts = [float(p) for p in s.split(":")] if s else []
+        if not parts or len(parts) > 3 or any(p < 0 for p in parts):
+            return 0
+        secs = 0.0
+        for p in parts:
+            secs = secs * 60 + p
+        return number(int(secs), 0, 48 * 3600)
+    except (ValueError, OverflowError):
+        return 0
+
+
+def parse_date(value):
+    """An RSS (RFC 822) or Atom (ISO 8601) date as epoch seconds; 0 when unreadable."""
+    s = str(value or "").strip()[:80]
+    if not s:
+        return 0
+    try:
+        d = email.utils.parsedate_to_datetime(s)
+    except (TypeError, ValueError, IndexError):
+        try:
+            d = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return 0
+    try:
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=datetime.timezone.utc)
+        return number(int(d.timestamp()), 0, 2 ** 33)
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def local(tag):
+    """A tag without its namespace: RSS, Atom and the iTunes tags all read alike."""
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def child(el, name, attr=None):
+    for c in el:
+        if local(c.tag) == name and (attr is None or c.get(attr)):
+            return c
+    return None
+
+
+def child_text(el, *names):
+    for name in names:
+        c = child(el, name)
+        if c is not None and (c.text or "").strip():
+            return c.text.strip()
+    return ""
+
+
+def image_of(el):
+    """itunes:image href, then RSS <image><url>, then Atom logo or icon."""
+    c = child(el, "image", "href")
+    if c is not None:
+        return web_url(c.get("href"))
+    c = child(el, "image")
+    if c is not None:
+        return web_url(child_text(c, "url"))
+    return web_url(child_text(el, "logo", "icon"))
+
+
+def author_of(el):
+    c = child(el, "author")
+    if c is not None and child_text(c, "name"):
+        return child_text(c, "name")
+    return child_text(el, "author", "creator", "managingEditor")
+
+
+def enclosure_of(el):
+    c = child(el, "enclosure", "url")
+    if c is not None:
+        return web_url(c.get("url"))
+    for c in el:
+        if local(c.tag) == "link" and c.get("rel") == "enclosure":
+            return web_url(c.get("href"))
+    return ""
+
+
+def parse_feed(data, feed_url):
+    """A show and its episodes, newest first, out of an RSS or Atom feed.
+    Episodes without an http(s) enclosure are left out."""
+    if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I):
+        raise Fail("not a podcast feed")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise Fail("not a podcast feed")
+    if local(root.tag) == "rss":
+        channel = child(root, "channel")
+        entries_tag = "item"
+    elif local(root.tag) == "feed":
+        channel, entries_tag = root, "entry"
+    else:
+        channel = None
+    if channel is None:
+        raise Fail("not a podcast feed")
+    title = text(child_text(channel, "title")) or text(urllib.parse.urlsplit(feed_url).netloc) or "Podcast"
+    show_image = image_of(channel)
+    show = {
+        "type": "podcast",
+        "id": hashed("pod-", feed_url),
+        "feed": feed_url,
+        "title": title,
+        "author": text(author_of(channel)),
+        "description": plain_text(child_text(channel, "summary", "description", "subtitle"), 600),
+        "cover": image_key(show_image),
+    }
+    episodes, seen, images = [], set(), set()
+    for el in channel:
+        if local(el.tag) != entries_tag:
+            continue
+        url = enclosure_of(el)
+        if not url:
+            continue
+        guid = child_text(el, "guid", "id") or url
+        eid = hashed("ep-", feed_url, guid)
+        if eid in seen:
+            continue
+        seen.add(eid)
+        image = image_of(el)
+        images.add(image)
+        episodes.append({
+            "type": "episode",
+            "id": eid,
+            "guid": text(guid),
+            "title": text(child_text(el, "title")) or "Episode",
+            # The show where a song has its artist: Now, the bar and mpv's
+            # playlist show it with nothing special to do.
+            "artist": title,
+            "show": title,
+            "showId": show["id"],
+            "feed": feed_url,
+            "url": url,
+            "cover": image_key(image or show_image),
+            "duration": parse_duration(child_text(el, "duration")),
+            "date": parse_date(child_text(el, "pubDate", "published", "updated", "date")),
+        })
+    episodes.sort(key=lambda e: -e["date"])
+    episodes = episodes[:MAX_EPISODES]
+    show["count"] = len(episodes)
+    images.add(show_image)
+    remember_images(images)
+    return show, episodes
+
+
+def image_key(url):
+    """Covers are fetched by id (cmd_cover): an image URL from a feed gets one,
+    kept with its URL, so the shell never fetches a feed's host itself."""
+    return hashed(IMAGE_PREFIX, url) if url else ""
+
+
+def remember_images(urls):
+    urls = [u for u in set(urls) if u]
+    if not urls:
+        return
+    path = os.path.join(cache_dir(), "podcast-images.json")
+    with PODCAST_LOCK:
+        known = read_json(path, {})
+        fresh = {image_key(u): u for u in urls if image_key(u) not in known}
+        if not fresh:
+            return
+        known.update(fresh)
+        if len(known) > 20000:
+            known = dict(list(known.items())[-10000:])
+        private_dir(cache_dir())
+        save_json(path, known)
+
+
+def podcast_image(cid):
+    url = read_json(os.path.join(cache_dir(), "podcast-images.json"), {}).get(cid)
+    folder = os.path.join(cache_dir(), "covers")
+    path = os.path.join(folder, "%s.img" % re.sub(r"[^A-Za-z0-9_-]", "_", cid))
+    if os.path.exists(path):
+        os.utime(path, None)
+        return {"path": path}
+    if not url:
+        raise Fail("no cover")
+    try:
+        data, ctype = web_fetch(url, MAX_COVER)
+    except Fail:
+        raise Fail("no cover")
+    if not ctype.startswith("image/"):
+        raise Fail("no cover")
+    private_dir(cache_dir())
+    private_dir(folder)
+    write_private(path, data, binary=True)
+    return {"path": path}
+
+
+def subscriptions():
+    feeds = read_json(podcast_file("podcasts.json"), {}).get("feeds")
+    return [u for u in (web_url(f) for f in as_list(feeds)) if u][:MAX_FEEDS]
+
+
+def save_subscriptions(feeds):
+    save_json(podcast_file("podcasts.json"), {"feeds": list(dict.fromkeys(feeds))[:MAX_FEEDS]})
+
+
+def feed_cache_path(url):
+    return os.path.join(cache_dir(), "podcasts", hashed("", url) + ".json")
+
+
+def load_feed(url, refresh=False):
+    """(show, episodes, error): from the cache within its hour, else fetched.
+    A feed that fails keeps what was read of it before, with the error, so
+    one broken feed never takes the list down."""
+    path = feed_cache_path(url)
+    cached = read_json(path, {})
+    age = time.time() - (cached.get("at") or 0)
+    if cached and not refresh and age < (FEED_RETRY if cached.get("error") else FEED_TTL):
+        return cached.get("show"), cached.get("episodes") or [], cached.get("error") or ""
+    try:
+        data, _ = web_fetch(url, MAX_FEED)
+        show, episodes = parse_feed(data, url)
+        error = ""
+    except Fail as e:
+        show, episodes, error = cached.get("show"), cached.get("episodes") or [], str(e)
+    if not show:
+        show = {"type": "podcast", "id": hashed("pod-", url), "feed": url, "cover": "", "author": "",
+                "description": "", "count": 0, "title": text(urllib.parse.urlsplit(url).netloc) or url[:80]}
+    private_dir(cache_dir())
+    private_dir(os.path.dirname(path))
+    save_json(path, {"at": time.time(), "show": show, "episodes": episodes, "error": error})
+    return show, episodes, error
+
+
+
+def with_progress(episodes):
+    """Episodes with where the listener is in each (position, played)."""
+    progress = read_json(podcast_file("podcast-progress.json"), {})
+    out = []
+    for e in episodes:
+        p = progress.get(e.get("id")) if isinstance(e, dict) else None
+        p = p if isinstance(p, dict) else {}
+        out.append(dict(e, position=float(p.get("p") or 0), played=p.get("played") is True))
+    return out
+
+
+def cmd_podcasts(args):
+    """Every show subscribed to, and the newest episodes across them."""
+    feeds = subscriptions()
+    refresh = bool(args.get("refresh"))
+    with ThreadPoolExecutor(6) as pool:
+        loaded = list(pool.map(lambda u: load_feed(u, refresh), feeds))
+    shows, latest = [], []
+    for show, episodes, error in loaded:
+        shows.append(dict(show, error=error, subscribed=True))
+        latest.extend(episodes[:MAX_LATEST])
+    shows.sort(key=lambda s: str(s.get("title") or "").casefold())
+    latest.sort(key=lambda e: -(e.get("date") or 0))
+    return {"shows": shows, "latest": with_progress(latest[:MAX_LATEST])}
+
+
+def cmd_podcast(args):
+    """One show and its episodes, newest first, subscribed to or not (a
+    search result). The episodes are under "songs", as on every page."""
+    url = web_url(args.get("feed"))
+    if not url:
+        raise Fail("bad feed address")
+    show, episodes, error = load_feed(url, bool(args.get("refresh")))
+    if not episodes and error:
+        raise Fail(error)
+    return {"item": dict(show, error=error, subscribed=url in subscriptions()), "songs": with_progress(episodes)}
+
+
+def cmd_subscribe(args):
+    """Subscribes to a feed once it reads as a podcast."""
+    url = web_url(args.get("url"))
+    if not url:
+        raise Fail("bad feed address")
+    show, _, error = load_feed(url, refresh=True)
+    if error:
+        raise Fail(error)
+    with PODCAST_LOCK:
+        feeds = subscriptions()
+        if url not in feeds:
+            if len(feeds) >= MAX_FEEDS:
+                raise Fail("too many podcasts")
+            save_subscriptions(feeds + [url])
+    return {"item": dict(show, error="", subscribed=True)}
+
+
+def cmd_unsubscribe(args):
+    url = web_url(args.get("feed"))
+    with PODCAST_LOCK:
+        save_subscriptions([f for f in subscriptions() if f != url])
+    return {"subscribed": False}
+
+
+def opml_path(value, default):
+    path = os.path.expanduser(str(value or "").strip() or default)
+    if "\x00" in path or not os.path.isabs(path):
+        raise Fail("bad path")
+    return path
+
+
+def cmd_opmlimport(args):
+    """Subscribes to every feed of an OPML file. The feeds are not fetched
+    here: one that fails shows so in the list."""
+    path = opml_path(args.get("path"), "")
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_OPML + 1)
+    except OSError:
+        raise Fail("no such file")
+    if len(data) > MAX_OPML or re.search(rb"<!(DOCTYPE|ENTITY)", data, re.I):
+        raise Fail("not an OPML file")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise Fail("not an OPML file")
+    if local(root.tag).lower() != "opml":
+        raise Fail("not an OPML file")
+    found = []
+    for el in root.iter():
+        if local(el.tag) == "outline":
+            url = web_url(el.get("xmlUrl") or el.get("xmlurl"))
+            if url:
+                found.append(url)
+    with PODCAST_LOCK:
+        feeds = subscriptions()
+        fresh = [u for u in dict.fromkeys(found) if u not in feeds]
+        added = fresh[:max(0, MAX_FEEDS - len(feeds))]
+        save_subscriptions(feeds + added)
+    return {"added": len(added), "found": len(found), "count": len(feeds) + len(added)}
+
+
+def opml_document(feeds):
+    root = ET.Element("opml", version="2.0")
+    ET.SubElement(ET.SubElement(root, "head"), "title").text = "Podcasts"
+    body = ET.SubElement(root, "body")
+    for url in feeds:
+        show = read_json(feed_cache_path(url), {}).get("show") or {}
+        title = text(show.get("title")) or url
+        ET.SubElement(body, "outline", type="rss", text=title, title=title, xmlUrl=url)
+    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
+
+
+def cmd_opmlexport(args):
+    """Writes the subscriptions to an OPML file, ~/podcasts.opml unless told."""
+    path = opml_path(args.get("path"), "~/podcasts.opml")
+    feeds = subscriptions()
+    if not feeds:
+        raise Fail("no podcasts")
+    try:
+        write_private(path, opml_document(feeds))
+    except OSError:
+        raise Fail("cannot write there")
+    return {"path": path, "count": len(feeds)}
+
+
+def cmd_podcastsearch(args):
+    """Podcasts by name, from Apple's directory (no key needed)."""
+    q = text(args.get("q"), 120).strip()
+    if not q:
+        return {"items": []}
+    url = ITUNES_SEARCH + urllib.parse.urlencode({"media": "podcast", "entity": "podcast", "term": q, "limit": 25})
+    try:
+        data, _ = web_fetch(url, MAX_RESPONSE)
+        found = json.loads(data.decode("utf-8")).get("results")
+    except (Fail, ValueError, UnicodeDecodeError, AttributeError):
+        raise Fail("podcast search failed")
+    feeds = set(subscriptions())
+    result, images = [], []
+    for r in as_list(found):
+        feed = web_url(r.get("feedUrl")) if isinstance(r, dict) else ""
+        if not feed:
+            continue
+        image = web_url(r.get("artworkUrl600") or r.get("artworkUrl100"))
+        images.append(image)
+        result.append({"type": "podcast", "id": hashed("pod-", feed), "feed": feed,
+                       "title": text(r.get("collectionName") or r.get("trackName")) or "Podcast",
+                       "author": text(r.get("artistName")), "cover": image_key(image),
+                       "count": number(r.get("trackCount"), 0, 100000), "subscribed": feed in feeds})
+    remember_images(images)
+    return {"items": result[:25]}
+
+
+def cmd_episodeprogress(args):
+    """Saves where the listener is in an episode, or marks it played or not.
+    Local only. Past 95% it counts as played; marked unplayed, it starts over."""
+    eid = maybe_id(args.get("id"))
+    if not is_episode_id(eid):
+        raise Fail("bad id")
+    with PODCAST_LOCK:
+        path = podcast_file("podcast-progress.json")
+        progress = read_json(path, {})
+        old = progress.get(eid) if isinstance(progress.get(eid), dict) else {}
+        duration = number(args.get("duration"), 0, 48 * 3600) or number(old.get("d"), 0, 48 * 3600)
+        if "played" in args:
+            played, position = args.get("played") is True, 0.0
+        else:
+            try:
+                position = float(args.get("position"))
+            except (TypeError, ValueError):
+                raise Fail("no position")
+            if not math.isfinite(position):
+                raise Fail("no position")
+            position = max(0.0, min(position, 48 * 3600.0))
+            played = old.get("played") is True or (duration > 0 and position >= PLAYED_AT * duration)
+        progress.pop(eid, None)
+        progress[eid] = {"p": round(position, 1), "d": duration, "played": played, "at": int(time.time())}
+        if len(progress) > MAX_PROGRESS:
+            progress = dict(sorted(progress.items(), key=lambda kv: (kv[1] or {}).get("at", 0))[-MAX_PROGRESS:])
+        save_json(path, progress)
+    return {"id": eid, "position": round(position, 1), "played": played}
+
+
+def episode_arg(s):
+    """An episode as the shell sent it back (play, queue): checked again, its
+    URL above all, since it goes to mpv as it is."""
+    eid, url = maybe_id(s.get("id")), web_url(s.get("url"))
+    if not is_episode_id(eid) or not url:
+        return None
+    try:
+        position = float(s.get("position") or 0)
+    except (TypeError, ValueError):
+        position = 0.0
+    return {
+        "type": "episode",
+        "id": eid,
+        "title": text(s.get("title")) or "Episode",
+        "artist": text(s.get("artist") or s.get("show")),
+        "show": text(s.get("show")),
+        "showId": maybe_id(s.get("showId")),
+        "feed": web_url(s.get("feed")),
+        "url": url,
+        "cover": maybe_id(s.get("cover")),
+        "duration": number(s.get("duration"), 0, 48 * 3600),
+        "date": number(s.get("date"), 0, 2 ** 33),
+        "position": max(0.0, min(position, 48 * 3600.0)) if math.isfinite(position) else 0.0,
+        "played": s.get("played") is True,
+    }
+
+
+# Commands that need no server config: podcasts are the widget's own.
+OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue,
+           "podcasts": cmd_podcasts, "podcast": cmd_podcast, "subscribe": cmd_subscribe,
+           "unsubscribe": cmd_unsubscribe, "opmlimport": cmd_opmlimport, "opmlexport": cmd_opmlexport,
+           "podcastsearch": cmd_podcastsearch, "episodeprogress": cmd_episodeprogress}
 
 COMMANDS = {
     "ping": cmd_ping,
