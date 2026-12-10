@@ -27,6 +27,12 @@ Item {
 
   function t(key) { return tr ? tr.t(key) : key }
 
+  // How much taller the panel should be while a video shows.
+  readonly property real videoRoom: video.wantedHeight
+
+  // The queue or lyrics always keep about three rows, video or not.
+  readonly property real listMinHeight: Style.space(216)
+
   function cyclePane() { pane = pane === "queue" ? "lyrics" : "queue" }
 
   // ---- queue ------------------------------------------------------------------
@@ -130,6 +136,7 @@ Item {
 
     // Where it plays, when that is not here.
     Rectangle {
+      id: sourceBanner
       width: parent.width
       height: visible ? sourceRow.implicitHeight + Style.space(10) : 0
       visible: root.source === "app" || root.source === "remote"
@@ -188,14 +195,28 @@ Item {
     }
 
     VideoView {
+      id: video
       width: parent.width
       octo: root.octo
       tr: root.tr
       active: root.active
       foreground: root.foreground
-      // A quarter of the tab at most, so the queue under it keeps room to scroll.
-      maxVideoHeight: Math.round(root.height * 0.25)
+      // Whatever the tab has left once the controls and the queue's minimum are
+      // laid out: a short panel crops the video to a strip, never the queue.
+      maxVideoHeight: root.height - (sourceBanner.visible ? sourceBanner.height + top.spacing : 0)
+                      - top.spacing - controls.height - Style.space(6) - root.listMinHeight
     }
+  }
+
+  // The rest of the player, in its own column so the video's room can be
+  // worked out from its height without a binding loop.
+  Column {
+    id: controls
+    anchors.top: top.bottom
+    anchors.topMargin: top.visible ? top.spacing : 0
+    width: parent.width
+    spacing: Style.space(10)
+    visible: !!root.track
 
     Row {
       width: parent.width
@@ -409,7 +430,7 @@ Item {
 
   ResultList {
     id: queueList
-    anchors.top: top.bottom
+    anchors.top: controls.bottom
     anchors.topMargin: Style.space(6)
     anchors.bottom: parent.bottom
     width: parent.width
@@ -425,7 +446,7 @@ Item {
 
   ListView {
     id: lyricsView
-    anchors.top: top.bottom
+    anchors.top: controls.bottom
     anchors.topMargin: Style.space(6)
     anchors.bottom: parent.bottom
     width: parent.width

@@ -36,8 +36,19 @@ Item {
   // How far apart audio and video may drift before the video is moved back.
   readonly property real tolerance: 0.6
 
-  readonly property real videoHeight: Math.max(0, Math.min(width * 9 / 16, maxVideoHeight))
-  height: (ready && active ? videoHeight + Style.space(4) : 0) + statusText.implicitHeight
+  // Full width at 16:9 when there is room; less, and the clip is cropped to a
+  // strip; too little for a useful strip, and it is not shown.
+  readonly property real videoHeight: {
+    var h = Math.min(width * 9 / 16, maxVideoHeight)
+    return h >= Style.space(72) ? Math.round(h) : 0
+  }
+  // The height the video wants at full width, so the panel can grow by it.
+  readonly property real wantedHeight: ready && active ? Math.round(width * 9 / 16) : 0
+  // Whether the video itself shows, at whatever height it has room for.
+  readonly property bool showing: ready && active && videoHeight > 0
+  // The status line takes the video's place; while the video shows, the cover,
+  // title and artist under it already say what it is.
+  height: showing ? videoHeight : statusText.implicitHeight
   visible: !!track
 
   function load() {
@@ -104,10 +115,9 @@ Item {
   }
 
   Rectangle {
-    anchors.horizontalCenter: parent.horizontalCenter
-    width: Math.min(parent.width, root.videoHeight * 16 / 9)
+    width: parent.width
     height: root.videoHeight
-    visible: root.ready && root.active
+    visible: root.showing
     radius: Style.spacing.labelGap
     color: "black"
     clip: true
@@ -115,13 +125,15 @@ Item {
     VideoOutput {
       id: output
       anchors.fill: parent
-      fillMode: VideoOutput.PreserveAspectFit
+      // Edge to edge: a clip that is not 16:9, or a short panel, crops, never bars.
+      fillMode: VideoOutput.PreserveAspectCrop
     }
   }
 
   Text {
     id: statusText
     anchors.bottom: parent.bottom
+    visible: !root.showing
     width: parent.width
     textFormat: Text.PlainText
     // Built in the binding, so it follows a change of language.

@@ -245,7 +245,10 @@ Panel {
     focusTarget: root.needsSetup ? setupView.firstField
       : root.tab === "search" && !root.page && !itemMenu.open ? searchView.field : keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(460))
-    contentHeight: panel.fittedContentHeight(Style.space(620))
+    // Taller while a video shows on Now; capped to the screen, and the video
+    // crops to fit when the screen is shorter than that.
+    contentHeight: panel.fittedContentHeight(Style.space(620)
+                     + (root.tab === "now" && !root.page ? nowView.videoRoom : 0))
 
     PanelKeyCatcher {
       id: keyCatcher
