@@ -1,5 +1,6 @@
 import QtQuick
 import QtMultimedia
+import "../OctoModel.js" as Model
 
 // The playing song's music video, looked up, played muted and kept in step
 // with the audio (mpv or Octo Player). Shared by Now's video and the pinned
@@ -7,8 +8,9 @@ import QtMultimedia
 //
 // The backend's "video" command finds the official clip, downloads it, and
 // says how far it runs ahead of the album track (`offset`, in seconds), since
-// clips often have a longer intro. Fills its parent edge to edge: a clip that
-// is not the frame's shape crops, never bars.
+// clips often have a longer intro. A podcast episode being watched plays its
+// video's own file in mpv, so its picture needs no lining up. Fills its
+// parent edge to edge: a clip that is not the frame's shape crops, never bars.
 Item {
   id: root
 
@@ -17,7 +19,11 @@ Item {
   property bool active: false
 
   readonly property var track: octo ? octo.current : null
-  readonly property string trackKey: track ? String(track.artist || "") + "\u001f" + String(track.title || "") : ""
+  readonly property bool episode: Model.isEpisode(track)
+  // An episode's video changes when another is picked for it.
+  readonly property string trackKey: !track ? ""
+    : episode ? String(track.id) + "\u001f" + (octo ? octo.episodeVideoRevision : 0)
+    : String(track.artist || "") + "\u001f" + String(track.title || "")
   readonly property int trackLength: Math.round(octo && octo.duration > 0 ? octo.duration
                                                 : track && track.duration > 0 ? track.duration : 0)
 
@@ -64,6 +70,8 @@ Item {
 
   // The clip is not this song's: the next best, or, failed, the same again.
   function tryAgain() {
+    // An episode's next video is downloaded, and then played in mpv.
+    if (episode) { if (octo) octo.watchEpisode(track, phase !== "failed"); return }
     if (phase === "failed") { infoFor = ""; load(false) }
     else load(true)
   }
@@ -71,7 +79,7 @@ Item {
   // Moves the video `delta` seconds ahead of where it is (back when negative)
   // and keeps that for the song.
   function nudge(delta) {
-    if (!info || !info.found) return
+    if (!info || !info.found || episode) return
     var next = Math.round((offset + delta) * 100) / 100
     info = Object.assign({}, info, { offset: next, sure: 1 })
     nudged = true

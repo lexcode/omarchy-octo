@@ -22,6 +22,8 @@ Rectangle {
   function t(key) { return tr ? tr.t(key) : key }
 
   readonly property bool flagged: !!clip && clip.unsure && !clip.nudged
+  // A watched episode's picture and sound are one file: nothing to move.
+  readonly property bool steady: !!clip && clip.episode
 
   height: tools.implicitHeight + Style.space(8)
   color: Qt.rgba(0, 0, 0, 0.62)
@@ -44,6 +46,7 @@ Rectangle {
     }
     Button {
       iconText: "\u{F0141}"
+      visible: !root.steady
       tooltipText: root.t("video.back").arg(Commons.I18n.formatNumber(root.clip ? root.clip.nudgeStep : 0.5, 1))
                    + (root.pinned ? "" : " ([)")
       foreground: "white"
@@ -51,6 +54,7 @@ Rectangle {
     }
     Text {
       anchors.verticalCenter: parent.verticalCenter
+      visible: !root.steady
       textFormat: Text.PlainText
       // Signed: + the clip runs ahead of the song, − behind.
       text: {
@@ -63,6 +67,7 @@ Rectangle {
     }
     Button {
       iconText: "\u{F0142}"
+      visible: !root.steady
       tooltipText: root.t("video.ahead").arg(Commons.I18n.formatNumber(root.clip ? root.clip.nudgeStep : 0.5, 1))
                    + (root.pinned ? "" : " (])")
       foreground: "white"

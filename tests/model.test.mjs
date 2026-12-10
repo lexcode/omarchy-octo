@@ -213,3 +213,13 @@ test("the podcast field tells a feed, an OPML file and a search apart", () => {
   assert.equal(M.podcastInput("  ").kind, "")
   assert.equal(M.keyAction("6"), "tab:podcasts")
 })
+
+test("a watched episode's position is kept in its audio's time", () => {
+  const ep = { type: "episode", duration: 3000, videoDuration: 3300, video: true }
+  assert.equal(M.toPlayTime(ep, 1000), 1100)
+  assert.equal(M.toAudioTime(ep, 1100), 1000)
+  // Listened to, or a length unknown: the same time.
+  assert.equal(M.toPlayTime({ ...ep, video: false }, 1000), 1000)
+  assert.equal(M.toAudioTime({ ...ep, duration: 0 }, 1100), 1100)
+  assert.equal(M.toPlayTime(null, 5), 5)
+})

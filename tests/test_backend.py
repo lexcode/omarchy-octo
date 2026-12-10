@@ -639,12 +639,12 @@ class Podcasts(unittest.TestCase):
     def test_progress_resume_and_played(self):
         eid = "ep-" + "a" * 24
         save = lambda **a: octo.run("episodeprogress", dict(a, id=eid))
-        self.assertEqual(save(position=120.4, duration=1000), {"id": eid, "position": 120.4, "played": False})
+        self.assertEqual(save(position=120.4, duration=1000), {"id": eid, "position": 120.4, "played": False, "video": False})
         self.serve({})
         merged = octo.with_progress([{"id": eid}, {"id": "ep-other"}])
         self.assertEqual([(e["position"], e["played"]) for e in merged], [(120.4, False), (0.0, False)])
         self.assertTrue(save(position=960)["played"])            # past 95%, duration remembered
-        self.assertEqual(save(played=False), {"id": eid, "position": 0.0, "played": False})
+        self.assertEqual(save(played=False), {"id": eid, "position": 0.0, "played": False, "video": False})
         self.assertTrue(save(played=True)["played"])
         for bad in [{"id": "s1", "position": 1}, {"id": eid, "position": "soon"}, {"id": eid, "position": "nan"}]:
             with self.assertRaises(octo.Fail):
@@ -709,6 +709,99 @@ class MixedQueue(unittest.TestCase):
             octo.cmd_savequeue({"ids": ["s1", self.EP["id"], "s2"], "index": 0}, self.CFG)
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args.kwargs["id"], ["s1", "s2"])
+
+
+class EpisodeVideo(unittest.TestCase):
+    EID = "ep-" + "d" * 24
+    SHOW = "Byte Talk - A Weekly Show About Code"
+    TITLE = "1062: Is Searching Dead? We Answer Your Questions"
+    # A search as yt-dlp gives it (trimmed): the show's own upload among others.
+    FOUND = [
+        {"id": "Aaaaaaaaa00", "title": "Is Caching Still Needed? Choosing an Approach",
+         "channel": "Big Tech Talks", "duration": 670},
+        {"id": "Aaaaaaaaa01", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Byte Talk", "duration": 3029},
+        {"id": "Aaaaaaaaa03", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Clips Daily", "duration": 3100},
+        {"id": "Aaaaaaaaa02", "title": "Is Searching Dead? We Answer Your Questions",
+         "channel": "Byte Talk Silicon", "duration": 3000},
+    ]
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        env = mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": os.path.join(d, "cfg", "config.json"),
+                                           "XDG_CACHE_HOME": os.path.join(d, "cache"),
+                                           "XDG_RUNTIME_DIR": os.path.join(d, "run")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.fetched = []
+
+        def fetch(video_id, height):
+            self.fetched.append(video_id)
+            path = os.path.join(octo.episode_video_dir(), video_id + ".mp4")
+            open(path, "wb").close()
+            return path
+        for name, fake in [("yt_search", lambda q, *a: list(self.FOUND)), ("fetch_episode_video", fetch)]:
+            p = mock.patch.object(octo, name, side_effect=fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def watch(self, **extra):
+        return octo.run("episodevideo", dict({"id": self.EID, "title": self.TITLE, "show": self.SHOW,
+                                              "duration": 3028}, **extra))
+
+    def test_the_show_s_own_upload_is_picked(self):
+        self.assertEqual(octo.show_name(self.SHOW), "Byte Talk")
+        score = lambda c, d=3028: octo.score_episode_video(c, self.SHOW, self.TITLE, d)
+        self.assertIsNone(score(self.FOUND[0]))
+        self.assertGreater(score(self.FOUND[1]), score(self.FOUND[2]))
+        self.assertLess(score(self.FOUND[3]), score(self.FOUND[1]))        # not the show's channel
+        self.assertEqual(octo.episode_title(self.TITLE), self.TITLE[6:])
+        # Far longer or shorter than the episode, it is another thing.
+        self.assertIsNone(score(self.FOUND[1], 6000))
+        r = self.watch()
+        self.assertTrue(r["found"])
+        self.assertEqual((r["videoId"], r["channel"], r["videoDuration"]), ("Aaaaaaaaa01", "Byte Talk", 3029))
+        self.assertTrue(r["path"].endswith("/episode-videos/Aaaaaaaaa01.mp4"))
+        # Found once: the next ask is the file on disk, nothing searched or fetched.
+        self.watch()
+        self.assertEqual(self.fetched, ["Aaaaaaaaa01"])
+
+    def test_another_video_then_none_left(self):
+        self.assertEqual(self.watch()["videoId"], "Aaaaaaaaa01")
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa02")   # closest in length
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa03")
+        r = self.watch(refresh=True)
+        self.assertFalse(r["found"])
+        self.assertTrue(r["exhausted"])
+        # The one playing is kept, and still plays.
+        self.assertEqual(octo.episode_video(self.EID)["videoId"], "Aaaaaaaaa03")
+        q = octo.queue_arg({"songs": [{"type": "episode", "id": self.EID, "title": "Ep", "video": True,
+                                       "url": "https://cdn.example.invalid/e.mp3"}]})
+        self.assertTrue(q[0]["video"])
+        self.assertEqual(self.watch(refresh=True)["videoId"], "Aaaaaaaaa01")   # starts over
+
+    def test_mpv_plays_the_file_only_once_it_is_there(self):
+        ep = {"type": "episode", "id": self.EID, "title": "Ep", "url": "https://cdn.example.invalid/e.mp3",
+              "duration": 3028, "video": True, "path": "/etc/passwd"}
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertNotIn("video", q[0])                       # nothing downloaded yet
+        self.assertEqual(octo.stream_url(None, q[0]), ep["url"])
+        self.watch()
+        q = octo.queue_arg({"songs": [ep]})
+        self.assertEqual((q[0]["video"], q[0]["videoDuration"]), (True, 3029))
+        self.assertNotIn("path", q[0])
+        self.assertTrue(octo.stream_url(None, q[0]).endswith("/episode-videos/Aaaaaaaaa01.mp4"))
+        self.assertEqual(octo.stream_url(None, dict(q[0], video=False)), ep["url"])
+
+    def test_the_choice_to_watch_is_kept_with_the_progress(self):
+        save = lambda **a: octo.run("episodeprogress", dict(a, id=self.EID))
+        save(position=100, duration=3028)
+        self.assertEqual(save(video=True), {"id": self.EID, "position": 100.0, "played": False, "video": True})
+        self.assertTrue(save(position=200, duration=3028)["video"])
+        self.assertFalse(save(video=False)["video"])
+        self.assertEqual(save(position=300)["position"], 300.0)
 
 
 if __name__ == "__main__":

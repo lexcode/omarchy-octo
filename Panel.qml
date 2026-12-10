@@ -162,6 +162,8 @@ Panel {
     else if (action === "remove") octo.removeFromQueue(req.queueIndex)
     else if (action === "markPlayed" || action === "markUnplayed") octo.markEpisode(it, action === "markPlayed")
     else if (action === "goShow") push(showOf(it))
+    else if (action === "watch" || action === "anotherVideo") octo.watchEpisode(it, action === "anotherVideo")
+    else if (action === "listen") octo.listenToEpisode(it)
     else if (action === "subscribe") octo.subscribePodcast(it.feed, null)
     else if (action === "unsubscribe") octo.unsubscribePodcast(it)
     else if (action === "refresh") {

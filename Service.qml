@@ -387,7 +387,7 @@ Item {
   // position is known: each second with the panel open, else every 45 s),
   // on pause, on skip and on stop.
 
-  property var episodeSaved: ({})    // id -> { position, played }
+  property var episodeSaved: ({})    // id -> { position, played, video }
   property int episodeRevision: 0
   property string episodeSavedFor: ""
   property real episodeSavedAt: -1
@@ -398,16 +398,19 @@ Item {
   }
 
   function rememberEpisode(id, r) {
-    episodeSaved[id] = { position: Number(r.position) || 0, played: r.played === true }
+    episodeSaved[id] = { position: Number(r.position) || 0, played: r.played === true, video: r.video === true }
     episodeRevision++
   }
 
+  // `position` and `duration` are the file's: a watched episode's are its
+  // video's, kept in the audio's time.
   function saveEpisode(item, position, duration) {
     if (!Model.isEpisode(item)) return
     var id = item.id
     episodeSavedFor = id
     episodeSavedAt = position
-    request("episodeprogress", { id: id, position: position, duration: Math.round(duration > 0 ? duration : item.duration || 0) },
+    var len = item.video === true && item.duration > 0 ? item.duration : duration > 0 ? duration : item.duration || 0
+    request("episodeprogress", { id: id, position: Model.toAudioTime(item, position), duration: Math.round(len) },
       function(ok, r) { if (ok) root.rememberEpisode(id, r) })
   }
 
@@ -429,12 +432,91 @@ Item {
 
   function resumeEpisode(item) {
     if (!Model.isEpisode(item)) return
-    var at = Model.resumeAt(episodeState(item), localDuration > 0 ? localDuration : item.duration)
+    var len = item.video === true ? item.duration || 0 : localDuration > 0 ? localDuration : item.duration
+    var at = Model.toPlayTime(item, Model.resumeAt(episodeState(item), len))
     episodeSavedFor = item.id
     episodeSavedAt = at
     if (at <= 0) return
     send(["seek", at, "absolute"])
     localPosition = at
+  }
+
+  // ---- watching an episode -------------------------------------------------------
+  // "Watch video" finds the episode on YouTube and downloads it, picture and
+  // sound (minutes, for an hour-long one); then mpv plays that file in the
+  // audio's place and Now shows its picture. The choice is kept per episode.
+
+  property string episodeVideoBusy: ""   // the episode whose video is being fetched
+  property int episodeVideoRevision: 0   // a new video for an episode, so Now loads it again
+
+  // Whether the episode is to be watched: as chosen here, else as it loaded.
+  function isWatched(item) {
+    if (!Model.isEpisode(item)) return false
+    var saved = episodeSaved[item.id]
+    return saved && saved.video !== undefined ? saved.video : item.video === true
+  }
+
+  // The episode as it should play: watched or listened to.
+  function withWatch(item) {
+    return Model.isEpisode(item) ? Object.assign({}, item, { video: isWatched(item) }) : item
+  }
+
+  function watchEpisode(item, refresh) {
+    if (!Model.isEpisode(item) || !videosEnabled || episodeVideoBusy) return
+    var id = item.id
+    var asked = Date.now()
+    episodeVideoBusy = id
+    say("notice.fetchingVideo")
+    request("episodevideo", { id: id, title: item.title || "", show: item.show || item.artist || "",
+                              duration: Math.round(item.duration || 0), height: videoHeight, refresh: refresh === true },
+      function(ok, r, err) {
+        root.episodeVideoBusy = ""
+        if (!ok) { root.say(err); return }
+        if (!r.found) { root.say(r.exhausted ? "notice.noOtherEpisodeVideo" : "notice.noEpisodeVideo"); return }
+        root.request("episodeprogress", { id: id, video: true }, function(ok2, r2) { if (ok2) root.rememberEpisode(id, r2) })
+        root.noteWatched(item, true)
+        root.episodeVideoRevision++
+        // Swapped in if it is playing, or played if it was there at once.
+        // A download takes minutes: by then something else may be on,
+        // which it doesn't cut off; the episode is watched when next played.
+        var cur = root.localCurrent
+        if ((Model.isEpisode(cur) && cur.id === id) || Date.now() - asked < 3000)
+          root.playEpisodeAs(item, true, Number(r.videoDuration) || 0)
+        else root.say("notice.videoReady")
+      })
+  }
+
+  // The choice holds here at once, before the helper has saved it.
+  function noteWatched(item, on) {
+    var was = episodeSaved[item.id] || { position: item.position || 0, played: item.played === true }
+    episodeSaved[item.id] = Object.assign({}, was, { video: on })
+    episodeRevision++
+  }
+
+  function listenToEpisode(item) {
+    if (!Model.isEpisode(item)) return
+    var id = item.id
+    request("episodeprogress", { id: id, video: false }, function(ok, r) { if (ok) root.rememberEpisode(id, r) })
+    noteWatched(item, false)
+    // Playing now: on from the same moment, in the audio.
+    var cur = localCurrent
+    if (Model.isEpisode(cur) && cur.id === id && cur.video === true) playEpisodeAs(cur, false, 0)
+  }
+
+  // Plays the episode from where it is (or was left), as its video or its
+  // audio. The one playing keeps its place in the queue.
+  function playEpisodeAs(item, video, videoDuration) {
+    var cur = localCurrent
+    var here = Model.isEpisode(cur) && cur.id === item.id
+    var from = here ? cur : item
+    var audioAt = here ? Model.toAudioTime(cur, localPosition)
+                       : Model.resumeAt(episodeState(item), item.duration || 0)
+    var next = Object.assign({}, from, { video: video, videoDuration: videoDuration || from.videoDuration || 0 })
+    var opts = { position: Model.toPlayTime(next, audioAt) }
+    if (!here) { playSongs([next], 0, opts); return }
+    var q = localQueue.slice()
+    q[localIndex] = next
+    playSongs(q, localIndex, opts)
   }
 
   Socket {
@@ -468,6 +550,8 @@ Item {
     root.starting = true
     root.lastActive = "local"
     root.pauseApp()
+    // Each episode watched or listened to, as last chosen.
+    songs = songs.map(root.withWatch)
     root.pendingSeek = opts.position > 1 ? opts.position : 0
     root.localStation = opts.station || ""
     request("play", { songs: songs, index: index || 0, shuffle: opts.shuffle === true }, function(ok, r, err) {
@@ -484,7 +568,7 @@ Item {
   // and plays them.
   function playItem(item, opts) {
     if (!item) return
-    if (item.type === "song" || Model.isEpisode(item)) { playSongs([item], 0, opts); return }
+    if (item.type === "song" || Model.isEpisode(item)) { playSongs([withWatch(item)], 0, opts); return }
     loadSongs(item, function(list) {
       if (list.length === 0) { root.say("notice.nothingToPlay"); return }
       var o = {}
@@ -533,7 +617,7 @@ Item {
           root.saveServerSoon()
         })
     }
-    if (item.type === "song" || Model.isEpisode(item)) add([item])
+    if (item.type === "song" || Model.isEpisode(item)) add([withWatch(item)])
     else loadSongs(item, add)
   }
 
@@ -984,9 +1068,15 @@ Item {
 
   // cb(ok, result, error). `extra.refresh` turns the clip down for the next.
   function video(track, duration, extra, cb) {
-    // Never for an episode: its title would be looked up on YouTube.
-    if (!videosEnabled || !track || !track.title || Model.isEpisode(track)) {
+    if (!videosEnabled || !track || !track.title || (Model.isEpisode(track) && track.video !== true)) {
       if (cb) cb(false, {}, "videos off")
+      return
+    }
+    // An episode is never looked up here: only watchEpisode() does, when
+    // asked. This finds the video it downloaded.
+    if (Model.isEpisode(track)) {
+      request("episodevideo", { id: track.id, title: track.title, show: track.show || track.artist || "",
+                                duration: Math.round(track.duration || 0), height: videoHeight }, cb)
       return
     }
     var args = { artist: track.artist || "", title: track.title || "", id: track.id || "",

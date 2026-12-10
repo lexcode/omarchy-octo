@@ -21,8 +21,11 @@ Item {
 
   readonly property var track: octo ? octo.current : null
   // Off in the settings, or hidden for now from Now's button. A podcast
-  // episode has none.
-  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && !Model.isEpisode(track)
+  // episode has one only once it is watched (or while its video downloads).
+  readonly property bool episode: Model.isEpisode(track)
+  readonly property bool fetching: episode && !!octo && octo.episodeVideoBusy === track.id
+  readonly property bool watched: episode && track.video === true
+  readonly property bool wanted: !!octo && octo.videosEnabled && !octo.videoHidden && (!episode || watched || fetching)
   readonly property bool pinned: !!octo && octo.videoPinned
   readonly property alias clip: vclip
 
@@ -58,7 +61,7 @@ Item {
       id: vclip
       anchors.fill: parent
       octo: root.octo
-      active: root.active && root.wanted && !root.pinned
+      active: root.active && root.wanted && !root.pinned && (!root.episode || root.watched)
     }
 
     HoverHandler { id: hover }
@@ -90,10 +93,11 @@ Item {
       textFormat: Text.PlainText
       // Built in the binding, so it follows a change of language.
       text: {
+        if (root.fetching) return root.t("video.downloading")
         if (root.pinned) return root.t("video.pinned")
         var i = vclip.info
         switch (vclip.phase) {
-        case "looking": return root.t("video.looking")
+        case "looking": return root.t(root.episode ? "video.loading" : "video.looking")
         case "none": return root.t(i && i.exhausted ? "video.noneOther" : "video.none")
         case "failed": return root.t("video.failed").arg(vclip.failure)
         case "unplayable": return root.t("video.unplayable")
@@ -116,7 +120,7 @@ Item {
       id: action
       anchors.verticalCenter: parent.verticalCenter
       anchors.right: parent.right
-      visible: root.pinned || vclip.phase === "none" || vclip.phase === "failed" || vclip.phase === "unplayable"
+      visible: !root.fetching && (root.pinned || vclip.phase === "none" || vclip.phase === "failed" || vclip.phase === "unplayable")
       iconText: root.pinned ? "\u{F0404}" : "\u{F0450}"
       text: root.t(root.pinned ? "video.unpin" : vclip.phase === "failed" ? "video.retry" : "video.another")
       foreground: root.foreground

@@ -67,6 +67,11 @@ Rectangle {
       a.push(action("play", "\u{F040A}"))
       a.push(action("playNext", "\u{F0412}"))
       a.push(action("addToQueue", "\u{F0411}"))
+      // Watched: its YouTube video plays instead of the feed's audio.
+      if (octo.videosEnabled && !octo.episodeVideoBusy) {
+        if (octo.isWatched(it)) { a.push(action("listen", "\u{F02CB}")); a.push(action("anotherVideo", "\u{F0450}")) }
+        else a.push(action("watch", "\u{F05C3}"))
+      }
       a.push(octo.episodeState(it).played ? action("markUnplayed", "\u{F05E1}") : action("markPlayed", "\u{F05E0}"))
       if (it.feed && !(request && request.onShow)) a.push(action("goShow", "\u{F0994}"))
       if (request && request.queueIndex >= 0 && octo.source === "local" && request.queueIndex !== octo.index)

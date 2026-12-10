@@ -446,8 +446,14 @@ def private_dir(path):
 
 def stream_url(cfg, s):
     """A song streams from Octo; a podcast episode from its own enclosure
-    URL, checked to be http(s) when it came in (episode())."""
-    return s["url"] if s.get("type") == "episode" else api_url(cfg, "stream", {"id": s["id"]})
+    URL, checked to be http(s) when it came in (episode_arg()), or from its
+    downloaded video."""
+    if s.get("type") != "episode":
+        return api_url(cfg, "stream", {"id": s["id"]})
+    # Its video, when it is to be watched: a file the helper downloaded,
+    # found again from the episode's id, never a path the shell sent.
+    video = episode_video(s["id"]) if s.get("video") else None
+    return video["path"] if video else s["url"]
 
 
 def entry_line(s):
@@ -1665,7 +1671,8 @@ def with_progress(episodes):
     for e in episodes:
         p = progress.get(e.get("id")) if isinstance(e, dict) else None
         p = p if isinstance(p, dict) else {}
-        out.append(dict(e, position=float(p.get("p") or 0), played=p.get("played") is True))
+        out.append(dict(e, position=float(p.get("p") or 0), played=p.get("played") is True,
+                        video=p.get("v") is True))
     return out
 
 
@@ -1822,6 +1829,8 @@ def cmd_episodeprogress(args):
         duration = number(args.get("duration"), 0, 48 * 3600) or number(old.get("d"), 0, 48 * 3600)
         if "played" in args:
             played, position = args.get("played") is True, 0.0
+        elif "video" in args and "position" not in args:
+            played, position = old.get("played") is True, float(old.get("p") or 0)
         else:
             try:
                 position = float(args.get("position"))
@@ -1832,11 +1841,172 @@ def cmd_episodeprogress(args):
             position = max(0.0, min(position, 48 * 3600.0))
             played = old.get("played") is True or (duration > 0 and position >= PLAYED_AT * duration)
         progress.pop(eid, None)
+        video = args.get("video") is True if "video" in args else old.get("v") is True
         progress[eid] = {"p": round(position, 1), "d": duration, "played": played, "at": int(time.time())}
+        if video:
+            progress[eid]["v"] = True
         if len(progress) > MAX_PROGRESS:
             progress = dict(sorted(progress.items(), key=lambda kv: (kv[1] or {}).get("at", 0))[-MAX_PROGRESS:])
         save_json(path, progress)
-    return {"id": eid, "position": round(position, 1), "played": played}
+    return {"id": eid, "position": round(position, 1), "played": played, "video": video}
+
+
+# --- episode videos ----------------------------------------------------------
+# Many shows put each episode on YouTube too. Asked for one ("Watch video"),
+# the helper searches YouTube for the episode's title and keeps the upload of
+# a channel named like the show, about as long as the episode. It is
+# downloaded whole, picture and sound, and mpv then plays that file instead
+# of the feed's audio (ads differ between the two, so one can't be kept in
+# step with the other), while the panel shows its picture. Hour-long files
+# are big: only the last few are kept.
+
+EPISODE_VIDEO_KEEP = 3        # episode videos kept on disk, the oldest played go first
+EPISODE_VIDEO_TRIES = 8       # search results looked at
+EPISODE_VIDEO_SPAN = 0.25     # how far the video's length may be from the episode's
+EPISODE_VIDEO_TIMEOUT = 1800  # seconds a download may take
+
+
+def episode_video_index():
+    return os.path.join(cache_dir(), "episode-videos.json")
+
+
+def episode_video_dir():
+    return os.path.join(cache_dir(), "episode-videos")
+
+
+def episode_video(eid):
+    """What was found for the episode, with its file, if it is still on disk."""
+    hit = read_json(episode_video_index(), {}).get(eid)
+    if not isinstance(hit, dict) or not hit.get("found") or not VIDEO_ID.match(str(hit.get("videoId") or "")):
+        return None
+    path = os.path.join(episode_video_dir(), "%s.mp4" % hit["videoId"])
+    # Its sound is the one playing: in step by nature, nothing to line up.
+    return dict(hit, path=path, offset=0.0, sure=1.0) if os.path.isfile(path) else None
+
+
+def show_name(show):
+    """"Byte Talk - A Weekly Show About Code" -> "Byte Talk"."""
+    return re.split(r"\s+[-–—|:]\s+", str(show or ""), maxsplit=1)[0].strip()
+
+
+def episode_title(title):
+    """The title without the feed's numbering ("1062:", "#12", "Ep. 5"):
+    videos rarely carry it, and searching with it can find nothing."""
+    return re.sub(r"^\s*(ep(isode)?\.?\s*)?#?\d+\s*[:.\-–—|]?\s*", "", str(title or ""), flags=re.I).strip()
+
+
+def episode_words(title):
+    return set(all_words(episode_title(title)))
+
+
+def score_episode_video(c, show, title, duration):
+    """How likely a search result is the episode's video; None when it isn't."""
+    want = episode_words(title)
+    if not want:
+        return None
+    cover = len(want & set(all_words(c.get("title")))) / len(want)
+    # The show's own channel is named from its title ("Byte Talk" for "Byte
+    # Talk - A Weekly Show About Code"); "Byte Talk Silicon" is someone else.
+    channel = set(all_words(c.get("channel")))
+    own = bool(channel) and channel <= set(all_words(show))
+    if cover < (0.6 if own else 0.9):
+        return None
+    score = cover * 2 + (1 if own else 0)
+    vdur = c.get("duration") or 0
+    if duration > 0 and vdur > 0:
+        off = abs(vdur - duration) / duration
+        if off > EPISODE_VIDEO_SPAN:
+            return None
+        score += 1 - off / EPISODE_VIDEO_SPAN
+    return round(score, 2)
+
+
+def yt_search(query, count=EPISODE_VIDEO_TRIES):
+    """YouTube's own search (yt-dlp): uploads of every kind, not only music."""
+    try:
+        data = json.loads(ytdlp(["--flat-playlist", "-J", "ytsearch%d:%s" % (count, text(query, 300))],
+                                timeout=60))
+    except ValueError:
+        raise Fail("YouTube unreachable")
+    found = []
+    for e in as_list(data.get("entries") if isinstance(data, dict) else None):
+        if isinstance(e, dict) and VIDEO_ID.match(str(e.get("id") or "")):
+            found.append({"id": e["id"], "title": text(e.get("title"), 300),
+                          "channel": text(e.get("channel") or e.get("uploader"), 200),
+                          "duration": number(e.get("duration"), 0, 48 * 3600)})
+    return found
+
+
+def fetch_episode_video(video_id, height):
+    """The video with its sound, as one mp4 in the episode videos folder."""
+    folder = episode_video_dir()
+    path = os.path.join(folder, "%s.mp4" % video_id)
+    if not os.path.isfile(path):
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            ytdlp(["-f", "bv*[height<={0}][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<={0}][ext=mp4]+ba[ext=m4a]/"
+                   "b[height<={0}][ext=mp4]/bv*[height<={0}]+ba".format(height),
+                   "--merge-output-format", "mp4", "-o", os.path.join(tmp, "v.%(ext)s"),
+                   "https://www.youtube.com/watch?v=" + video_id], timeout=EPISODE_VIDEO_TIMEOUT, tries=1)
+            got = [n for n in os.listdir(tmp) if n.endswith(".mp4")]
+            if not got:
+                raise Fail("video unplayable")
+            os.replace(os.path.join(tmp, got[0]), path)
+    os.utime(path, None)
+    prune_videos(folder, EPISODE_VIDEO_KEEP)
+    return path
+
+
+def cmd_episodevideo(args):
+    """The episode's video, found and downloaded; what was found is kept.
+
+    `refresh` turns the one found down for the next best, as for songs."""
+    eid = maybe_id(args.get("id"))
+    if not is_episode_id(eid):
+        raise Fail("bad id")
+    title, show = text(args.get("title"), 300), text(args.get("show"), 300)
+    duration = number(args.get("duration"), 0, 48 * 3600)
+    height = setting_number(args.get("height"), VIDEO_HEIGHT, 144, 2160)
+    refresh = bool(args.get("refresh"))
+    private_dir(cache_dir())
+    private_dir(episode_video_dir())
+    with song_lock(eid):
+        old = read_json(episode_video_index(), {}).get(eid)
+        old = old if isinstance(old, dict) else None
+        have = episode_video(eid)
+        if have and not refresh:
+            os.utime(have["path"], None)
+            return have
+        skip = []
+        if old and refresh and not old.get("exhausted"):
+            skip = list(dict.fromkeys(list(old.get("rejected") or []) + ([old["videoId"]] if old.get("videoId") else [])))
+        hit = {"found": False, "at": int(time.time()), "rejected": skip}
+        scored = []
+        for c in yt_search("%s %s" % (show_name(show), episode_title(title))):
+            s = None if c["id"] in skip else score_episode_video(c, show, title, duration)
+            if s is not None:
+                scored.append((s, c))
+        if scored:
+            c = max(scored, key=lambda sc: sc[0])[1]
+            fetch_episode_video(c["id"], height)
+            hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["channel"],
+                       videoDuration=c["duration"])
+        elif skip:
+            hit["exhausted"] = True
+        if old and old.get("found") and not hit["found"]:
+            # None other: the one found stays (it may be playing), marked so
+            # the next try starts over; the answer still says none.
+            reply = hit
+            hit = dict(old, rejected=skip, exhausted=True)
+        else:
+            reply = None
+        with PODCAST_LOCK:
+            index = read_json(episode_video_index(), {})
+            index.pop(eid, None)
+            index[eid] = hit
+            if len(index) > MAX_PROGRESS:
+                index = dict(list(index.items())[-MAX_PROGRESS:])
+            save_json(episode_video_index(), index)
+    return reply or episode_video(eid) or hit
 
 
 def episode_arg(s):
@@ -1849,7 +2019,7 @@ def episode_arg(s):
         position = float(s.get("position") or 0)
     except (TypeError, ValueError):
         position = 0.0
-    return {
+    entry = {
         "type": "episode",
         "id": eid,
         "title": text(s.get("title")) or "Episode",
@@ -1864,13 +2034,18 @@ def episode_arg(s):
         "position": max(0.0, min(position, 48 * 3600.0)) if math.isfinite(position) else 0.0,
         "played": s.get("played") is True,
     }
+    video = episode_video(eid) if s.get("video") is True else None
+    if video:
+        entry.update(video=True, videoDuration=number(video.get("videoDuration"), 0, 48 * 3600))
+    return entry
 
 
 # Commands that need no server config: podcasts are the widget's own.
 OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue,
            "podcasts": cmd_podcasts, "podcast": cmd_podcast, "subscribe": cmd_subscribe,
            "unsubscribe": cmd_unsubscribe, "opmlimport": cmd_opmlimport, "opmlexport": cmd_opmlexport,
-           "podcastsearch": cmd_podcastsearch, "episodeprogress": cmd_episodeprogress}
+           "podcastsearch": cmd_podcastsearch, "episodeprogress": cmd_episodeprogress,
+           "episodevideo": cmd_episodevideo}
 
 COMMANDS = {
     "ping": cmd_ping,

@@ -7,7 +7,8 @@ import "../OctoModel.js" as Model
 // The Now tab: the song playing (here, in Octo Player, or last on
 // another device), its controls, and under them the queue or the lyrics.
 // A podcast episode shows its show where a song has its artist (it opens the
-// show) and its date where the album would be; it has no like, video or lyrics.
+// show) and its date where the album would be; it has no like or lyrics, and
+// its video only once it is watched.
 Item {
   id: root
 
@@ -393,8 +394,19 @@ Item {
           active: !!root.octo && !root.octo.videoHidden
           tooltipText: root.t(root.octo && root.octo.videoHidden ? "video.show" : "video.hide") + " (v)"
           foreground: root.foreground
-          visible: !!root.octo && root.octo.videosEnabled && !root.isEpisode
+          visible: !!root.octo && root.octo.videosEnabled && (!root.isEpisode || root.track.video === true)
           onClicked: root.toggleVideo()
+        }
+        // An episode: watched (its YouTube video, picture and sound) or
+        // listened to (the feed's audio).
+        Button {
+          iconText: "\u{F05C3}"
+          active: root.isEpisode && root.track.video === true
+          tooltipText: root.t(root.isEpisode && root.track.video === true ? "menu.listen" : "menu.watch")
+          foreground: root.foreground
+          visible: root.isEpisode && !!root.octo && root.octo.videosEnabled
+          enabled: !!root.octo && root.octo.episodeVideoBusy === ""
+          onClicked: root.track.video === true ? root.octo.listenToEpisode(root.track) : root.octo.watchEpisode(root.track, false)
         }
         Button {
           iconText: "\u{F01D9}"

@@ -249,6 +249,20 @@ function resumeAt(state, duration) {
   return p
 }
 
+// An episode being watched plays its video, which runs longer or shorter
+// than the feed's audio (other ads, or none). Where the listener is stays
+// in the audio's time, so it holds whichever one plays next; these turn a
+// position from one into the other, in proportion.
+function videoScale(item) {
+  var a = item ? Number(item.duration) || 0 : 0
+  var v = item ? Number(item.videoDuration) || 0 : 0
+  return item && item.video === true && a > 0 && v > 0 ? v / a : 1
+}
+
+// To a tenth of a second, as the helper keeps it.
+function toPlayTime(item, position) { return Math.round((Number(position) || 0) * videoScale(item) * 10) / 10 }
+function toAudioTime(item, position) { return Math.round((Number(position) || 0) / videoScale(item) * 10) / 10 }
+
 // What the podcast field holds: a feed address, an OPML file to import, or
 // words to search for.
 function podcastInput(text) {
@@ -296,7 +310,7 @@ function keyAction(text) {
 
 if (typeof module !== "undefined") module.exports = {
   GLYPHS: GLYPHS, isEpisode: isEpisode, serverQueue: serverQueue, episodeState: episodeState, resumeAt: resumeAt,
-  podcastInput: podcastInput,
+  podcastInput: podcastInput, toPlayTime: toPlayTime, toAudioTime: toAudioTime,
   isMpvIdentity: isMpvIdentity, isOctoApp: isOctoApp, fold: fold, matchSong: matchSong, indexOfId: indexOfId, pickSource: pickSource,
   formatTime: formatTime, clamp: clamp, lyricIndex: lyricIndex, sectionRows: sectionRows,
   withKey: withKey, songsAround: songsAround,

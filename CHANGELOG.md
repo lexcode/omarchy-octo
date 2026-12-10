@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0
+
+- Watch a podcast episode's video. Many shows also post their episodes on YouTube: **Watch video**, in an episode's menu or on Now, finds the episode's upload (its title, from a channel named like the show, about as long) and downloads it, picture and sound. It then plays in place of the feed's audio, from the same point, with the picture on Now, which can be hidden or pinned like a music video. **Try another video** for a wrong match, **Back to audio** to go back. Where you are is kept in the feed's time, so it holds whichever one plays next. Only on request; the 3 most recent episode videos stay on disk.
+
 ## 1.4.0
 
 - Podcasts, a new tab (`6`). Navidrome doesn't implement Subsonic's podcast requests, so the widget reads each show's RSS or Atom feed itself and plays the episodes in its own player, songs and episodes mixed in one queue. Episodes never go to Octo: no likes, scrobbles, keeps or saved queue.
