@@ -19,6 +19,21 @@ Octo's octopus in the bar (a note and the song while one plays, a pause sign whi
 - **Music videos**: on Now, the song's official video from YouTube plays above it, muted and in step with the music. See [Music videos](#music-videos).
 - **Podcasts**: subscribe by feed address, OPML or a search, browse a show's episodes and play them in the same player, picking up where you left off. See [Podcasts](#podcasts).
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshot-search.png" alt="Search tab: typing radiohead shows artists, albums and songs"><br><b>Search</b><br><sub>Your library first, then what Octo finds online</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshot-library.png" alt="Library tab on Liked: play all, shuffle and the liked songs"><br><b>Library</b><br><sub>Playlists, liked, albums, artists, recent, downloads</sub></td>
+    <td align="center" width="33%"><img src="docs/screenshot-home.png" alt="Home tab: shuffle my library, Made for you, stations and popular right now"><br><b>Home</b><br><sub>Made for you, stations and what's popular</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshot-explore.png" alt="Explore tab: charts and albums to explore"><br><b>Explore</b><br><sub>Charts, genres, decades and albums to explore</sub></td>
+    <td align="center"><img src="docs/screenshot-podcasts.png" alt="Podcasts tab: the feed field, refresh and export, new episodes with time left, and the shows subscribed to"><br><b>Podcasts</b><br><sub>New episodes, picking up where you left off</sub></td>
+    <td align="center"><img src="docs/screenshot-settings.png" alt="Settings: music videos on, source Both, 360p, 30 song videos and 1 podcast video kept on disk"><br><b>Settings</b><br><sub>Video source, quality, and what stays on disk</sub></td>
+  </tr>
+</table>
+
 ## In sync with Octo Player
 
 - **Octo Player playing on this computer.** The widget shows its song live (position, cover, queue, lyrics), and its buttons, media keys and scroll wheel control Octo Player. Octo Player publishes its song over MPRIS, and the widget knows it by name.
@@ -117,8 +132,6 @@ The widget looks for the song's own video on YouTube Music and plays it above th
 - **Pin it.** The pin, on hover, puts the video in a corner of the screen, over every window, and it stays there when the panel closes. It plays each song's video as it starts and hides for a song that has none. On hover: the same controls, the next corner, and unpin. It goes away when the music stops. `omarchy-shell octo pinVideo` pins or unpins it from a keybinding, and `omarchy-shell octo videoCorner` moves it.
 
 ### Settings
-
-![The Settings section: music videos on, 360p quality, 30 videos kept on disk](preview-settings.png)
 
 The gear at the end of the panel's tabs opens Settings: music videos on or off, where they come from, their quality, and how many stay on disk, songs' and podcast episodes' apart. They are saved to the widget's entry in `~/.config/omarchy/shell.json`, where they can also be set by hand:
 
