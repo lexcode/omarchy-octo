@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- Music videos on Now: the song's official video from YouTube plays above it, muted, in step with the music. Found on YouTube Music (its official-video mark, the title, the artist's own channel, views), never an art track, live take, cover or lyric video, and checked to be a moving picture. A video that is another edit than the album's (a longer intro) is lined up with the song by comparing the two recordings. Downloaded with `yt-dlp` and kept in `~/.cache/omarchy-octo/`, the last 60.
+
 ## 1.2.0
 
 - Volume from anywhere: `omarchy-shell octo volumeUp`, `volumeDown` and `setVolume <0-100>`, for keybindings and scripts. The README shows how to bind them, with play/pause, in `~/.config/hypr/bindings.lua`.

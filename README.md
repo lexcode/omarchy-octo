@@ -16,6 +16,7 @@ Octo's octopus in the bar (a note and the song while one plays, a pause sign whi
 - **Explore**: charts, Octo's genre and decade lists, albums to explore and genres.
 - **Pages** for albums, artists (top songs, with the ones you don't have yet, and albums), playlists, stations, charts and genres, with Play, Shuffle and Like or Keep.
 - **Stations keep going**: play one and the widget asks Octo for its next songs as the queue runs out.
+- **Music videos**: on Now, the song's official video from YouTube plays above it, muted and in step with the music. See [Music videos](#music-videos).
 
 ## In sync with Octo Player
 
@@ -55,7 +56,7 @@ Update with `omarchy plugin update lexcode.octo`.
 
 ### Dependencies
 
-On the computer: everything ships with Omarchy: `python3` (standard library only, no packages), `mpv`, and the shell.
+On the computer: everything ships with Omarchy: `python3` (standard library only, no packages), `mpv`, the shell, and for music videos `yt-dlp`, `ffmpeg` and Qt Multimedia.
 
 On the server: Octo, which brings Navidrome. Against a plain Navidrome the plugin works as a library player, without Octo's search online, stations, charts and downloads.
 
@@ -98,6 +99,16 @@ Click the bar widget for the panel, middle-click to play or pause, scroll to ski
 | `Esc` | Close the menu, go back, close |
 
 Songs and albums found online carry a globe; one you kept shows a check until it lands in your library.
+
+## Music videos
+
+With the Now tab open, the widget looks for the song's own video on YouTube Music and plays it above the song, muted, while the sound keeps coming from your server.
+
+- **The official one.** A video counts when YouTube Music marks it as an official music video, or its title says so ("Official Video", "Clipe Oficial"), from the artist's own channel and with the most views. Art tracks, a still cover over the song, are left out, as are live takes, covers, lyric videos and remixes. Every download is checked to be a moving picture; a still cover is dropped for the next best.
+- **In step.** An official video is often another edit than the album's (a longer intro), so when the lengths differ the widget compares how the two recordings get louder and quieter and plays the video that many seconds ahead. It shows under the video ("lined up by 20.6 s"), or that it may be out of sync. Pause, seek and skip, and the video follows.
+- **No video, nothing shown.** A song without an official video shows a line saying so, and the queue keeps the room.
+
+What leaves the computer: the artist and title, to YouTube Music, and the downloads from YouTube that `yt-dlp` makes. The first time a song plays this takes 5 to 20 seconds; the match, how far it is lined up, and the last 60 videos (480p, no sound, about 10 MB each) are kept in `~/.cache/omarchy-octo/`.
 
 ## Keybindings and scripts
 

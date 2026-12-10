@@ -3,6 +3,7 @@ python3 -m unittest discover -s tests"""
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -230,6 +231,117 @@ class Worker(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.dict(os.environ, {"OMARCHY_OCTO_CONFIG": os.path.join(d, "none.json")}):
             self.assertEqual(octo.run("status", {}), {"configured": False, "reason": "not configured"})
+
+
+def clip(title, artist="Pitty", kind="", duration=255, views=0, vid="x7WHL-o5tMo"):
+    return {"id": vid, "kind": kind, "title": title, "artist": artist, "duration": duration, "views": views}
+
+
+class Video(unittest.TestCase):
+    def score(self, c, artist="Pitty", title="Equalize", duration=232):
+        return octo.score_clip(c, artist, title, duration)
+
+    def test_official_clip_beats_a_label_upload_of_the_album_track(self):
+        official = self.score(clip("Pitty - Equalize (Clipe Oficial)"))
+        upload = self.score(clip("Pitty - Equalize", artist="Deck", duration=233))
+        self.assertGreater(official, upload)
+
+    def test_the_label_counts_when_youtube_music_gives_it(self):
+        labelled = self.score(clip("Equalize", kind="MUSIC_VIDEO_TYPE_OMV", views=76_000_000))
+        self.assertGreater(labelled, self.score(clip("Equalize")))
+
+    def test_art_tracks_covers_and_live_takes_are_out(self):
+        for c in [clip("Equalize", kind="MUSIC_VIDEO_TYPE_ATV"),
+                  clip("Pitty - Equalize (Ao Vivo)"),
+                  clip("Equalize - Pitty - Cover banda reggaetown", artist="Raphael souza"),
+                  clip("Pitty - Equalize (Letra)", artist="Jessica Stein")]:
+            self.assertIsNone(self.score(c), c["title"])
+
+    def test_a_word_of_the_song_title_keeps_its_result(self):
+        # "Live" in the song's own title is no reason to drop it.
+        self.assertIsNotNone(octo.score_clip(clip("Live Forever (Official Video)", artist="Oasis"),
+                                             "Oasis", "Live Forever", 255))
+
+    def test_other_songs_and_other_artists_are_out(self):
+        self.assertIsNone(self.score(clip("Teto De Vidro (Clipe Oficial)")))
+        self.assertIsNone(self.score(clip("Equalize (Official Video)", artist="Someone Else")))
+
+    def test_a_far_shorter_or_far_longer_cut_is_out(self):
+        self.assertIsNone(self.score(clip("Equalize (Clipe Oficial)", duration=100)))
+        self.assertIsNone(self.score(clip("Equalize (Clipe Oficial)", duration=500)))
+
+    def test_feat_and_brackets_in_the_song_title_are_ignored(self):
+        self.assertIsNotNone(octo.score_clip(clip("Its Goin Down (Official Video)", artist="Linkin Park"),
+                                             "Linkin Park", "Its Goin Down (Feat Mike Shinoda)", 249))
+
+    def test_youtube_music_search_is_read(self):
+        def item(vid, kind, title, meta):
+            return {"musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": vid},
+                "overlay": {"watchEndpointMusicConfig": {"musicVideoType": kind}},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                        {"text": t} for t in meta]}}}]}}
+        body = {"contents": [item("vjVkXlxsO8Q", "MUSIC_VIDEO_TYPE_OMV", "Papercut",
+                                  ["Linkin Park", " • ", "383M views", " • ", "3:13"]),
+                             item("x7WHL-o5tMo", "", "Pitty - Equalize (Clipe Oficial)",
+                                  ["Pitty", " • ", "4:15"])]}
+        resp = mock.MagicMock()
+        resp.read.return_value = json.dumps(body).encode()
+        resp.__enter__.return_value = resp
+        with mock.patch.object(octo.urllib.request, "urlopen", return_value=resp):
+            found = octo.ytm_search("linkin park papercut")
+        self.assertEqual(found[0], {"id": "vjVkXlxsO8Q", "kind": "MUSIC_VIDEO_TYPE_OMV", "title": "Papercut",
+                                    "artist": "Linkin Park", "duration": 193, "views": 383_000_000})
+        self.assertEqual(found[1]["duration"], 255)
+        self.assertEqual(found[1]["views"], 0)
+
+    def test_the_clip_is_lined_up_with_a_longer_intro(self):
+        import random
+        rnd = random.Random(7)
+        song = [rnd.random() if rnd.random() < 0.3 else 0.0 for _ in range(int(200 * octo.ENV_FPS))]
+        intro = int(12.5 * octo.ENV_FPS)
+        clip_env = [0.0] * intro + song + [0.0] * int(3 * octo.ENV_FPS)
+        offset, sure = octo.best_offset(song, clip_env, 15.5)
+        self.assertAlmostEqual(offset, 12.5, places=1)
+        self.assertGreater(sure, 0.5)
+
+    def test_too_little_audio_is_not_lined_up(self):
+        self.assertEqual(octo.best_offset([0.1] * 10, [0.1] * 10, 0), (0.0, 0.0))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_a_still_cover_is_not_a_moving_picture(self):
+        with tempfile.TemporaryDirectory() as d:
+            still, moving = os.path.join(d, "still.mp4"), os.path.join(d, "moving.mp4")
+            for src, out in [("color=c=blue:s=160x90:d=20", still), ("testsrc2=s=160x90:d=20", moving)]:
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", src, "-pix_fmt", "yuv420p", out],
+                               check=True)
+            self.assertFalse(octo.is_moving(still))
+            self.assertTrue(octo.is_moving(moving))
+
+    def test_a_still_cover_is_skipped_for_the_next_and_the_match_is_cached(self):
+        candidates = [dict(clip("Equalize"), id="stillcover1", score=9.0),
+                      dict(clip("Equalize (Clipe Oficial)"), id="x7WHL-o5tMo", score=8.0)]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
+                mock.patch.object(octo, "find_candidates", return_value=candidates) as find, \
+                mock.patch.object(octo, "fetch_video", side_effect=lambda folder, vid: self.touch(folder, vid)), \
+                mock.patch.object(octo, "is_moving", side_effect=lambda p: "stillcover1" not in p), \
+                mock.patch.object(octo, "line_up", return_value=(20.6, 0.7)) as line_up:
+            args = {"artist": "Pitty", "title": "Equalize", "duration": 232, "id": "1dYFCfmeVrTslAANCHMKJI"}
+            r = octo.cmd_video(args, None)
+            self.assertEqual((r["videoId"], r["offset"], r["sure"]), ("x7WHL-o5tMo", 20.6, 0.7))
+            self.assertEqual(r["tried"], ["stillcover1", "x7WHL-o5tMo"])
+            again = octo.cmd_video(args, None)
+            self.assertEqual(again["videoId"], "x7WHL-o5tMo")
+            self.assertEqual(find.call_count, 1)
+            self.assertEqual(line_up.call_count, 1)
+
+    def touch(self, folder, vid):
+        path = os.path.join(folder, vid + ".mp4")
+        open(path, "w").close()
+        return path
 
 
 if __name__ == "__main__":

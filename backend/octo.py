@@ -31,8 +31,11 @@ JSON IPC socket. Stream URLs carry a token, so they only ever go to mpv in a
 private playlist file or over the private socket, never on a command line.
 """
 
+import array
 import hashlib
 import json
+import math
+import operator
 import os
 import random
 import secrets
@@ -40,6 +43,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -893,6 +897,328 @@ def cmd_localqueue(_args):
         return {"queue": []}
 
 
+# --- music video ----------------------------------------------------------------
+# Finds the song's own music video on YouTube Music. Its search labels most
+# results (OMV an official music video, ATV an art track: a still cover, UGC
+# anyone's upload), but not every response carries the label, so a result is
+# also judged by its title ("Official Video", "Clipe Oficial"), its channel
+# (the artist's own) and its views. The best few are downloaded, video only,
+# until one is a moving picture and not a still cover. An official clip is
+# often another edit than the album track (a longer intro), so when the
+# lengths differ the clip is lined up with the song by comparing how the
+# loudness of both rises and falls. Matches and offsets are cached per song.
+
+VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+VIDEO_SAME = 1.5             # seconds: lengths this close need no lining up
+VIDEO_KEEP = 60              # videos kept on disk, the oldest played go first
+VIDEO_TRIES = 3              # candidates downloaded at most, looking for a moving one
+VIDEO_BAD = ("live", "ao vivo", "en vivo", "cover", "lyric", "letra", "reaction", "karaoke",
+             "instrumental", "remix", "acoustic", "acustico", "reanimation", "demo",
+             "nightcore", "sped up", "slowed", "8d", "drum", "guitar", "bass")
+VIDEO_CLIP_WORDS = ("official video", "official music video", "official mv", "clipe oficial",
+                    "video oficial", "vídeo oficial", "videoclipe", "videoclip", "clip officiel",
+                    "offizielles video", "music video")
+VIDEO_FORMAT = "bv*[height<=480][vcodec^=avc1][ext=mp4]/bv*[height<=480][ext=mp4]/bv*[height<=480]"
+YTM_SEARCH = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+YTM_VIDEOS = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D"   # the search's "Videos" filter
+VIEWS = re.compile(r"^([\d.]+)\s*([KMB]?)\s+views?$")
+ENV_RATE = 8000              # Hz the audio is decoded at for lining up
+ENV_HOP = 400                # samples per loudness frame: 20 frames a second
+ENV_FPS = ENV_RATE / ENV_HOP
+
+
+def norm_words(value):
+    s = str(value or "").lower()
+    s = re.sub(r"[\(\[].*?[\)\]]", " ", s)            # (feat ...), [Remastered]
+    s = re.sub(r"\b(feat|ft|featuring)\b.*", " ", s)
+    s = s.replace("'", "").replace("’", "")
+    return [w for w in re.split(r"[^a-z0-9]+", s) if w]
+
+
+def all_words(value):
+    s = str(value or "").lower().replace("'", "").replace("’", "")
+    return [w for w in re.split(r"[^a-z0-9]+", s) if w]
+
+
+def ytm_search(query):
+    body = {"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20251201.01.00",
+                                   "hl": "en"}},
+            "query": query, "params": YTM_VIDEOS}
+    req = urllib.request.Request(YTM_SEARCH, data=json.dumps(body).encode(), headers={
+        "Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
+        "Origin": "https://music.youtube.com"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read(MAX_RESPONSE + 1)[:MAX_RESPONSE])
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError):
+        raise Fail("YouTube Music unreachable")
+    found = []
+
+    def runs(col):
+        r = col.get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+        return [str(x.get("text", "")) for x in r if isinstance(x, dict)]
+
+    def walk(o):
+        if isinstance(o, dict):
+            item = o.get("musicResponsiveListItemRenderer")
+            if isinstance(item, dict):
+                blob = json.dumps(item)
+                vid = re.search(r'"videoId": "([A-Za-z0-9_-]{11})"', blob)
+                kind = re.search(r'"musicVideoType": "(\w+)"', blob)
+                cols = [runs(c) for c in item.get("flexColumns", []) if isinstance(c, dict)]
+                if vid and len(cols) >= 2:
+                    meta = [t.strip() for t in cols[1] if t.strip() and t.strip() != "•"]
+                    secs, views = 0, 0
+                    for t in meta:
+                        m = VIEWS.match(t)
+                        if m:
+                            views = int(float(m.group(1)) * {"": 1, "K": 1e3, "M": 1e6, "B": 1e9}[m.group(2)])
+                        elif re.match(r"^\d+(:\d\d)+$", t):
+                            secs = 0
+                            for part in t.split(":"):
+                                secs = secs * 60 + int(part)
+                    found.append({"id": vid.group(1), "kind": kind.group(1) if kind else "",
+                                  "title": text("".join(cols[0])), "artist": text(meta[0] if meta else ""),
+                                  "duration": secs, "views": views})
+                return
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(data)
+    return found[:25]
+
+
+def contains_run(words, run):
+    n = len(run)
+    return any(words[i:i + n] == run for i in range(len(words) - n + 1))
+
+
+def score_clip(c, artist, title, duration):
+    """How likely a result is the song's own clip; None when it is not."""
+    if c["kind"] == "MUSIC_VIDEO_TYPE_ATV":
+        return None                                    # an art track: a still cover
+    twords, awords = norm_words(title), norm_words(artist)
+    low = c["title"].lower()
+    cwords = all_words(low)
+    if not twords or not contains_run(cwords, twords):
+        return None
+    if len(cwords) - len(twords) > len(awords) + 6:
+        return None
+    if any(b in low and b not in str(title).lower() for b in VIDEO_BAD):
+        return None
+    artist_name = " ".join(awords)
+    channel = " ".join(all_words(c["artist"]))
+    own = bool(awords) and (channel == artist_name or channel.replace(" ", "") ==
+                            artist_name.replace(" ", "") + "vevo")
+    if awords and not own and not contains_run(cwords, awords) and artist_name not in channel:
+        return None                                    # neither by nor naming the artist
+    if duration > 0 and c["duration"]:
+        diff = c["duration"] - duration
+        if diff < -30 or diff > 120:                   # far shorter, or a long cut
+            return None
+    score = 0.0
+    if c["kind"] == "MUSIC_VIDEO_TYPE_OMV":
+        score += 6
+    elif c["kind"] == "MUSIC_VIDEO_TYPE_UGC":
+        score -= 3
+    if any(w in low for w in VIDEO_CLIP_WORDS):
+        score += 5
+    if own:
+        score += 4
+    if c["views"]:
+        score += math.log10(max(1, c["views"])) / 2    # a million views: +3
+    return score
+
+
+def find_candidates(artist, title, duration):
+    scored = []
+    for c in ytm_search("%s %s" % (artist, title)):
+        s = score_clip(c, artist, title, duration)
+        if s is not None and s >= 4:
+            scored.append((s, c))
+    scored.sort(key=lambda sc: -sc[0])
+    return [dict(c, score=round(s, 1)) for s, c in scored[:VIDEO_TRIES]]
+
+
+def ytdlp(args, timeout=25, tries=2):
+    """yt-dlp, tried again once: YouTube refuses a download now and then (403)."""
+    for attempt in range(tries):
+        try:
+            out = subprocess.run(["yt-dlp", "-q", "--no-warnings", "--no-playlist"] + args,
+                                 capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise Fail("yt-dlp is not installed")
+        except subprocess.TimeoutExpired:
+            raise Fail("yt-dlp timed out")
+        if out.returncode == 0:
+            return out.stdout
+        last = (out.stderr or "").strip().splitlines()[-1:] or [""]
+        if attempt + 1 < tries:
+            time.sleep(1)
+    raise Fail(text("yt-dlp failed: " + last[0], 200))
+
+
+def is_moving(path):
+    """False for a still cover: sampled once a second, its frames barely change."""
+    try:
+        out = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-vf",
+                              "fps=1,scale=32:18,format=gray", "-f", "rawvideo", "-"],
+                             capture_output=True, timeout=60).stdout
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return True
+    size = 32 * 18
+    frames = [out[i:i + size] for i in range(0, len(out) - size + 1, size)]
+    if len(frames) < 10:
+        return True
+    changes = [sum(abs(x - y) for x, y in zip(a, b)) / size for a, b in zip(frames, frames[1:])]
+    return sum(1 for d in changes if d > 4) >= len(changes) * 0.2
+
+
+def envelope(pcm):
+    """How the loudness rises, 20 times a second: what lines two recordings up."""
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) // 2 * 2])
+    levels = []
+    for i in range(0, len(a) - ENV_HOP, ENV_HOP):
+        frame = a[i:i + ENV_HOP:4]
+        levels.append(math.log1p(sum(x * x for x in frame) / len(frame)))
+    rises = [max(0.0, levels[i] - levels[i - 1]) for i in range(1, len(levels))]
+    mean = sum(rises) / len(rises) if rises else 0
+    return [r - mean for r in rises]
+
+
+def decode(src_args, data=None):
+    try:
+        out = subprocess.run(["ffmpeg", "-v", "error", "-nostdin"] + src_args +
+                             ["-t", "300", "-ac", "1", "-ar", str(ENV_RATE), "-f", "s16le", "-"],
+                             input=data, capture_output=True, timeout=60)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        raise Fail("ffmpeg failed")
+    return out.stdout
+
+
+def line_up(cfg, song_id, video_id, diff):
+    """Seconds the clip runs ahead of the song, and how sure that is (0-1)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        clip_audio = os.path.join(tmp, "a")
+        ytdlp(["-f", "wa[protocol^=http]/ba[protocol^=http]/wa", "-o", clip_audio,
+               "https://www.youtube.com/watch?v=" + video_id], timeout=90)
+        clip = envelope(decode(["-i", clip_audio]))
+    # The song comes from the server. Its URL carries a token, so it goes to
+    # ffmpeg on stdin, never on a command line.
+    data, _ = fetch(api_url(cfg, "stream", {"id": song_id, "format": "mp3", "maxBitRate": 128}),
+                    40 * 1024 * 1024)
+    song = envelope(decode(["-i", "pipe:0"], data))
+    return best_offset(song, clip, diff)
+
+
+def best_offset(song, clip, diff):
+    """Seconds `clip` runs ahead of `song` (two envelopes), and how sure (0-1).
+
+    Extra length is nearly always an intro or an outro, so the clip runs ahead
+    by between 0 and the difference in length, give or take 5 s. Songs repeat
+    themselves: a wider search finds the second chorus under the first.
+    """
+    start = int(10 * ENV_FPS)
+    probe = song[start:start + int(60 * ENV_FPS)]      # a minute, from 10 s in
+    if len(probe) < 20 * ENV_FPS or len(clip) < 20 * ENV_FPS:
+        return 0.0, 0.0
+    norm = math.sqrt(sum(x * x for x in probe)) or 1.0
+    low, high = int((min(0, diff) - 5) * ENV_FPS), int((max(0, diff) + 5) * ENV_FPS) + 1
+    scores = []
+    for lag in range(low, high):
+        at = start + lag
+        if at < 0 or at + len(probe) > len(clip):
+            scores.append(-1.0)
+            continue
+        seg = clip[at:at + len(probe)]
+        sn = math.sqrt(sum(x * x for x in seg)) or 1.0
+        scores.append(sum(map(operator.mul, probe, seg)) / (norm * sn))
+    best = max(range(len(scores)), key=scores.__getitem__)
+    rest = sorted(x for i, x in enumerate(scores) if abs(i - best) > ENV_FPS and x > -1)
+    typical = rest[len(rest) // 2] if rest else 0.0
+    return (best + low) / ENV_FPS, round(max(0.0, min(1.0, scores[best] - typical)), 3)
+
+
+def video_cache():
+    path = os.path.join(cache_dir(), "videos.json")
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return path, data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return path, {}
+
+
+VIDEO_LOCK = threading.Lock()
+
+
+def prune_videos(folder, limit):
+    try:
+        files = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".mp4")]
+        files.sort(key=os.path.getmtime, reverse=True)
+        for p in files[limit:]:
+            os.unlink(p)
+    except OSError:
+        pass
+
+
+def fetch_video(folder, video_id):
+    path = os.path.join(folder, video_id + ".mp4")
+    if not os.path.exists(path):
+        # googlevideo refuses Range requests, which players need to seek, so
+        # the video is fetched whole and played from disk.
+        ytdlp(["-f", VIDEO_FORMAT, "--no-part", "-o", path + ".dl",
+               "https://www.youtube.com/watch?v=" + video_id], timeout=120)
+        os.replace(path + ".dl", path)
+    os.utime(path, None)
+    return path
+
+
+def cmd_video(args, cfg):
+    artist = text(args.get("artist"), 200)
+    title = text(args.get("title"), 200)
+    song_id = maybe_id(args.get("id"))
+    duration = number(args.get("duration"), 0, 24 * 3600)
+    if not title:
+        raise Fail("no title")
+    key = "%s\x1f%s" % (artist.lower(), title.lower())
+    path, cache = video_cache()
+    hit = cache.get(key)
+    folder = os.path.join(cache_dir(), "videos")
+    private_dir(cache_dir())
+    private_dir(folder)
+    if not isinstance(hit, dict) or hit.get("v") != 2 or args.get("refresh"):
+        hit = {"v": 2, "found": False, "at": time.time(), "tried": []}
+        for c in find_candidates(artist, title, duration):
+            mp4 = fetch_video(folder, c["id"])
+            hit["tried"].append(c["id"])
+            if is_moving(mp4):
+                hit.update(found=True, videoId=c["id"], title=c["title"], channel=c["artist"],
+                           videoDuration=c["duration"], score=c["score"])
+                break
+            os.unlink(mp4)                             # a still cover: not worth keeping
+        prune_videos(folder, VIDEO_KEEP)
+    result = dict(hit)
+    if hit["found"]:
+        vdur = hit.get("videoDuration") or 0
+        if "offset" not in hit:
+            if duration > 0 and vdur and abs(vdur - duration) <= VIDEO_SAME:
+                hit["offset"], hit["sure"] = 0.0, 1.0
+            elif song_id:
+                hit["offset"], hit["sure"] = line_up(cfg, song_id, hit["videoId"], vdur - duration)
+        result.update(offset=hit.get("offset", 0.0), sure=hit.get("sure", 0.0),
+                      path=fetch_video(folder, hit["videoId"]))
+    with VIDEO_LOCK:
+        _, cache = video_cache()
+        cache[key] = hit
+        write_private(path, json.dumps(cache))
+    return result
+
+
 # Commands that need no server config.
 OFFLINE = {"status": cmd_status, "configure": cmd_configure, "localqueue": cmd_localqueue}
 
@@ -921,6 +1247,7 @@ COMMANDS = {
     "play": cmd_play,
     "enqueue": cmd_enqueue,
     "persist": cmd_persist,
+    "video": cmd_video,
 }
 
 

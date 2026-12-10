@@ -187,6 +187,16 @@ Item {
       }
     }
 
+    VideoView {
+      width: parent.width
+      octo: root.octo
+      tr: root.tr
+      active: root.active
+      foreground: root.foreground
+      // A quarter of the tab at most, so the queue under it keeps room to scroll.
+      maxVideoHeight: Math.round(root.height * 0.25)
+    }
+
     Row {
       width: parent.width
       spacing: Style.space(14)
