@@ -293,7 +293,7 @@ Panel {
     open: root.opened
     focusTarget: root.needsSetup ? setupView.firstField
       : root.tab === "search" && !root.page && !itemMenu.open ? searchView.field : keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(460))
+    contentWidth: panel.fittedContentWidth(Style.space(490))
     // Taller while a video shows on Now; capped to the screen, and the video
     // crops to fit when the screen is shorter than that.
     contentHeight: panel.fittedContentHeight(Style.space(620)
@@ -332,6 +332,10 @@ Panel {
         height: tabRow.implicitHeight
         visible: !root.needsSetup
         readonly property bool compact: probe.labelsWidth > width
+        // A touch smaller than body text, so six tab names fit beside the
+        // back button and the gear; narrower than that, they turn to icons.
+        readonly property real tabFontSize: Style.font.bodySmall
+        readonly property real tabPadding: Math.round(Style.spacing.controlPaddingX * 0.75)
 
         Row {
           id: probe
@@ -343,6 +347,8 @@ Panel {
             Button {
               required property var modelData
               text: strings.t("tab." + modelData.key)
+              fontSize: header.tabFontSize
+              horizontalPadding: header.tabPadding
             }
           }
         }
@@ -369,6 +375,8 @@ Panel {
               tooltipText: strings.t("tab." + modelData.key) + " (" + (index + 1) + ")"
               selected: root.tab === modelData.key && !root.page
               foreground: root.fg
+              fontSize: header.tabFontSize
+              horizontalPadding: header.tabPadding
               onClicked: root.setTab(modelData.key)
             }
           }
