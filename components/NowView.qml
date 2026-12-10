@@ -27,7 +27,16 @@ Item {
 
   function t(key) { return tr ? tr.t(key) : key }
 
+  // How much taller the panel should be while a video shows.
+  readonly property real videoRoom: video.wantedHeight
+
+  // The queue or lyrics always keep about three rows, video or not.
+  readonly property real listMinHeight: Style.space(216)
+
   function cyclePane() { pane = pane === "queue" ? "lyrics" : "queue" }
+
+  function toggleVideo() { if (octo && octo.videosEnabled) octo.videoHidden = !octo.videoHidden }
+  function nudgeVideo(direction) { video.nudge(direction * video.clip.nudgeStep) }
 
   // ---- queue ------------------------------------------------------------------
 
@@ -130,6 +139,7 @@ Item {
 
     // Where it plays, when that is not here.
     Rectangle {
+      id: sourceBanner
       width: parent.width
       height: visible ? sourceRow.implicitHeight + Style.space(10) : 0
       visible: root.source === "app" || root.source === "remote"
@@ -186,6 +196,30 @@ Item {
         }
       }
     }
+
+    VideoView {
+      id: video
+      width: parent.width
+      octo: root.octo
+      tr: root.tr
+      active: root.active
+      foreground: root.foreground
+      // Whatever the tab has left once the controls and the queue's minimum are
+      // laid out: a short panel crops the video to a strip, never the queue.
+      maxVideoHeight: root.height - (sourceBanner.visible ? sourceBanner.height + top.spacing : 0)
+                      - top.spacing - controls.height - Style.space(6) - root.listMinHeight
+    }
+  }
+
+  // The rest of the player, in its own column so the video's room can be
+  // worked out from its height without a binding loop.
+  Column {
+    id: controls
+    anchors.top: top.bottom
+    anchors.topMargin: top.visible ? top.spacing : 0
+    width: parent.width
+    spacing: Style.space(10)
+    visible: !!root.track
 
     Row {
       width: parent.width
@@ -338,14 +372,28 @@ Item {
         }
       }
 
-      Button {
+      Row {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        iconText: "\u{F01D9}"
-        tooltipText: root.t("action.more") + " (m)"
-        foreground: root.foreground
-        visible: !!root.track && !!root.track.id
-        onClicked: root.menuRequested({ kind: "item", item: root.track, now: true }, -1)
+        spacing: Style.space(2)
+
+        // The video, hidden for now or shown again. Not a setting: turning
+        // videos off for good is in the widget's settings.
+        Button {
+          iconText: root.octo && root.octo.videoHidden ? "\u{F0568}" : "\u{F0567}"
+          active: !!root.octo && !root.octo.videoHidden
+          tooltipText: root.t(root.octo && root.octo.videoHidden ? "video.show" : "video.hide") + " (v)"
+          foreground: root.foreground
+          visible: !!root.octo && root.octo.videosEnabled
+          onClicked: root.toggleVideo()
+        }
+        Button {
+          iconText: "\u{F01D9}"
+          tooltipText: root.t("action.more") + " (m)"
+          foreground: root.foreground
+          visible: !!root.track && !!root.track.id
+          onClicked: root.menuRequested({ kind: "item", item: root.track, now: true }, -1)
+        }
       }
     }
 
@@ -399,7 +447,7 @@ Item {
 
   ResultList {
     id: queueList
-    anchors.top: top.bottom
+    anchors.top: controls.bottom
     anchors.topMargin: Style.space(6)
     anchors.bottom: parent.bottom
     width: parent.width
@@ -415,7 +463,7 @@ Item {
 
   ListView {
     id: lyricsView
-    anchors.top: top.bottom
+    anchors.top: controls.bottom
     anchors.topMargin: Style.space(6)
     anchors.bottom: parent.bottom
     width: parent.width

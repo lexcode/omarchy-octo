@@ -166,3 +166,10 @@ test("downloadsBusy: anything not done or failed", () => {
 test("every row type has a glyph", () => {
   for (const t of ["song", "album", "artist", "playlist", "station", "chart", "genre", "download"]) assert.ok(M.GLYPHS[t], t)
 })
+
+test("v hides or shows the video, [ and ] move it back or ahead", () => {
+  assert.equal(M.keyAction("v"), "video")
+  assert.equal(M.keyAction("["), "videoBack")
+  assert.equal(M.keyAction("]"), "videoAhead")
+  assert.equal(M.keyAction("V"), "")
+})

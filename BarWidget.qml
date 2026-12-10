@@ -92,8 +92,11 @@ BarWidget {
   }
 
   onBarChanged: { resolveService(); injectPanel() }
-  onSettingsChanged: injectPanel()
-  onOctoChanged: { injectPanel(); syncOpenReport() }
+  // The service is given no settings of its own: the video ones come from here.
+  function pushSettings() { if (octo) octo.applySettings(settings) }
+
+  onSettingsChanged: { injectPanel(); pushSettings() }
+  onOctoChanged: { injectPanel(); pushSettings(); syncOpenReport() }
   onOpenedChanged: {
     if (opened) unloadTimer.stop()
     else unloadTimer.restart()
