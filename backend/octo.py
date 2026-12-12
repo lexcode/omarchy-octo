@@ -751,10 +751,14 @@ def section(key, entries):
 
 
 def soft(fn):
-    """A home or explore shelf that fails is left out, not the whole page."""
+    """A home or explore shelf that fails is left out, not the whole page,
+    unless it failed for the server or the sign-in: then every shelf would,
+    and the shell must hear it to ask for the password again."""
     try:
         return fn()
-    except Fail:
+    except Fail as e:
+        if str(e) in ("auth failed", "not configured", "unreachable"):
+            raise
         return []
 
 

@@ -573,6 +573,28 @@ class PodcastFeeds(unittest.TestCase):
             self.assertEqual(octo.web_url(bad), "", bad)
 
 
+class Shelves(unittest.TestCase):
+    def test_sign_in_and_connection_failures_reach_the_shell(self):
+        for why in ("auth failed", "not configured", "unreachable"):
+            with mock.patch.object(octo, "call", side_effect=octo.Fail(why)):
+                for cmd in (octo.cmd_home, octo.cmd_explore):
+                    with self.assertRaises(octo.Fail) as ctx:
+                        cmd({}, {})
+                    self.assertEqual(str(ctx.exception), why)
+
+    def test_one_shelf_missing_leaves_the_others(self):
+        def call(cfg, endpoint, **params):
+            if endpoint == "getTopChart":
+                raise octo.Fail("not found")
+            return {"albumList2": {"album": [{"id": "a1", "name": "A", "artist": "B"}]},
+                    "playlists": {}}
+        with mock.patch.object(octo, "call", side_effect=call):
+            r = octo.cmd_home({}, {})
+        keys = [s["key"] for s in r["sections"]]
+        self.assertNotIn("popular", keys)
+        self.assertIn("recent", keys)
+
+
 class Podcasts(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
