@@ -54,6 +54,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from concurrent.futures import ThreadPoolExecutor
 
 CLIENT = "omarchy-octo"
@@ -1654,11 +1655,27 @@ def enclosure_of(el):
     return ""
 
 
+class DtdFound(Exception):
+    pass
+
+
 def has_dtd(data):
-    """A DTD (entities) can only come before the first element; show notes
-    later on may quote "<!DOCTYPE html>" in CDATA, which is harmless."""
-    first = re.search(rb"<[A-Za-z_]", data)
-    return re.search(rb"<!(DOCTYPE|ENTITY)", data[:first.start()] if first else data, re.I) is not None
+    """True if the document declares a DTD or entities. Asked of a real XML
+    parser, which reads the declared encoding and skips comments and CDATA, so
+    show notes quoting "<!DOCTYPE html>" are fine. A document that does not
+    parse counts too: it is refused either way."""
+    def refuse(*_):
+        raise DtdFound()
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    try:
+        parser.Parse(data, True)
+    except DtdFound:
+        return True
+    except expat.ExpatError:
+        return True
+    return False
 
 
 def parse_feed(data, feed_url):

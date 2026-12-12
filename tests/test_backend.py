@@ -556,6 +556,18 @@ class PodcastFeeds(unittest.TestCase):
             with self.assertRaises(octo.Fail):
                 octo.parse_feed(bad, FEED)
 
+    def test_dtd_is_refused_however_it_is_dressed(self):
+        dtd = '<!DOCTYPE r [<!ENTITY a "aaaa">]>'
+        body = "<rss><channel><title>&a;</title></channel></rss>"
+        docs = [
+            ("<!-- <x> -->" + dtd + body).encode(),
+            ('<?xml version="1.0" encoding="UTF-16"?>' + dtd + body).encode("utf-16"),
+        ]
+        for doc in docs:
+            with self.assertRaises(octo.Fail):
+                octo.parse_feed(doc, FEED)
+            self.assertTrue(octo.has_dtd(doc))
+
     def test_show_notes_quoting_a_doctype_still_parse(self):
         feed = (b'<?xml version="1.0"?><rss><channel><title>S</title><item><guid>g</guid>'
                 b'<description><![CDATA[<!DOCTYPE html><p>notes</p>]]></description>'
@@ -776,6 +788,12 @@ class Podcasts(unittest.TestCase):
             f.write("<rss/>")
         with self.assertRaises(octo.Fail):
             octo.run("opmlimport", {"path": src})
+        dtd = '<!DOCTYPE o [<!ENTITY a "aaaa">]><opml><body/></opml>'
+        for doc in [("<!-- <x> -->" + dtd).encode(), dtd.encode("utf-16")]:
+            with open(src, "wb") as f:
+                f.write(doc)
+            with self.assertRaises(octo.Fail):
+                octo.run("opmlimport", {"path": src})
 
     def test_progress_resume_and_played(self):
         eid = "ep-" + "a" * 24
