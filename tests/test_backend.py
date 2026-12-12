@@ -573,6 +573,78 @@ class PodcastFeeds(unittest.TestCase):
             self.assertEqual(octo.web_url(bad), "", bad)
 
 
+class SubsonicErrors(unittest.TestCase):
+    """The shell shows the sign-in prompt by matching these exact strings."""
+    CFG = ("https://m.example", "u", "k")
+
+    def answer(self, body):
+        if not isinstance(body, bytes):
+            body = json.dumps({"subsonic-response": body}).encode()
+        return mock.patch.object(octo, "fetch", return_value=(body, "application/json"))
+
+    def fail(self, body):
+        with self.answer(body), self.assertRaises(octo.Fail) as ctx:
+            octo.call(self.CFG, "ping")
+        return str(ctx.exception)
+
+    def test_codes_map_to_the_strings_the_shell_matches(self):
+        for code in (40, 41, 42, 43, 44):
+            self.assertEqual(self.fail({"status": "failed", "error": {"code": code, "message": "x"}}),
+                             "auth failed")
+        self.assertEqual(self.fail({"status": "failed", "error": {"code": 70}}), "not found")
+        self.assertEqual(self.fail({"status": "failed", "error": {"code": 10, "message": "Missing id"}}),
+                         "Missing id")
+        self.assertEqual(self.fail({"status": "failed"}), "server refused")
+        self.assertEqual(self.fail(b"<html>login</html>"), "not a Subsonic server")
+        with self.answer({"status": "ok", "x": 1}):
+            self.assertEqual(octo.call(self.CFG, "ping")["x"], 1)
+
+    def test_http_401_and_403_are_auth_failed(self):
+        import http.server
+
+        class Denied(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401 if self.path.startswith("/a") else 403)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Denied)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base = "http://127.0.0.1:%d" % srv.server_port
+        for path in ("/a", "/b"):
+            with self.assertRaises(octo.Fail) as ctx:
+                octo.fetch(base + path, 100)
+            self.assertEqual(str(ctx.exception), "auth failed")
+
+    def test_lyrics_synced_and_plain(self):
+        synced = {"lyricsList": {"structuredLyrics": [
+            {"synced": True, "line": [{"start": 1500, "value": "one"}, {"start": 3000, "value": "two"}]}]}}
+        plain = {"lyricsList": {"structuredLyrics": [
+            {"synced": False, "line": [{"value": "la"}, {"value": "la la"}]}]}}
+        with mock.patch.object(octo, "call", return_value=synced):
+            r = octo.cmd_lyrics({"id": "s1"}, self.CFG)
+        self.assertEqual(r, {"synced": True, "lines": [{"t": 1.5, "text": "one"}, {"t": 3.0, "text": "two"}]})
+        with mock.patch.object(octo, "call", return_value=plain):
+            r = octo.cmd_lyrics({"id": "s1"}, self.CFG)
+        self.assertEqual(r, {"synced": False, "lines": [{"t": -1, "text": "la"}, {"t": -1, "text": "la la"}]})
+        with mock.patch.object(octo, "call", side_effect=octo.Fail("not found")):
+            self.assertEqual(octo.cmd_lyrics({"id": "s1"}, self.CFG), {"synced": False, "lines": []})
+
+    def test_playqueue_index_and_position(self):
+        body = {"playQueue": {"current": "s2", "position": 42500, "changedBy": "web",
+                              "entry": [{"id": "s1", "title": "A"}, {"id": "s2", "title": "B"}]}}
+        with mock.patch.object(octo, "call", return_value=body):
+            r = octo.cmd_playqueue({}, self.CFG)
+        self.assertEqual((r["index"], r["position"], r["changedBy"]), (1, 42.5, "web"))
+        self.assertEqual([x["id"] for x in r["queue"]], ["s1", "s2"])
+        with mock.patch.object(octo, "call", return_value={}):
+            r = octo.cmd_playqueue({}, self.CFG)
+        self.assertEqual((r["queue"], r["index"], r["position"]), ([], -1, 0.0))
+
+
 class Podcasts(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
