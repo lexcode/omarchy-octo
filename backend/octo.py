@@ -36,6 +36,7 @@ import datetime
 import email.utils
 import hashlib
 import html
+import http.client
 import json
 import math
 import operator
@@ -372,7 +373,9 @@ def fetch(url, limit, headers=None, opener=None):
             ctype = resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
         raise Fail("auth failed" if e.code in (401, 403) else "server error %d" % e.code)
-    except (urllib.error.URLError, OSError, TimeoutError):
+    except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError):
+        # A truncated chunked body, a bad status line, or an address that
+        # cannot be encoded: all the same to the listener.
         raise Fail("unreachable")
     if len(data) > limit:
         raise Fail("response too large")
@@ -748,10 +751,14 @@ def section(key, entries):
 
 
 def soft(fn):
-    """A home or explore shelf that fails is left out, not the whole page."""
+    """A home or explore shelf that fails is left out, not the whole page,
+    unless it failed for the server or the sign-in: then every shelf would,
+    and the shell must hear it to ask for the password again."""
     try:
         return fn()
-    except Fail:
+    except Fail as e:
+        if str(e) in ("auth failed", "not configured", "unreachable"):
+            raise
         return []
 
 
@@ -1524,6 +1531,9 @@ def web_url(value):
     """An http(s) URL from a feed or the listener, or "" for anything else.
     Never truncated: a cut URL would just fail to play."""
     s = str(value or "").strip().replace(" ", "%20")
+    # Non-ASCII characters are sent as UTF-8 escapes: urllib cannot put them
+    # on the wire as they are.
+    s = "".join(c if ord(c) < 128 else urllib.parse.quote(c) for c in s)
     if not s or len(s) > MAX_URL or any(ord(c) < 33 or ord(c) == 127 for c in s):
         return ""
     try:

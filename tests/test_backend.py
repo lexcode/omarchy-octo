@@ -645,6 +645,28 @@ class SubsonicErrors(unittest.TestCase):
         self.assertEqual((r["queue"], r["index"], r["position"]), ([], -1, 0.0))
 
 
+class Shelves(unittest.TestCase):
+    def test_sign_in_and_connection_failures_reach_the_shell(self):
+        for why in ("auth failed", "not configured", "unreachable"):
+            with mock.patch.object(octo, "call", side_effect=octo.Fail(why)):
+                for cmd in (octo.cmd_home, octo.cmd_explore):
+                    with self.assertRaises(octo.Fail) as ctx:
+                        cmd({}, {})
+                    self.assertEqual(str(ctx.exception), why)
+
+    def test_one_shelf_missing_leaves_the_others(self):
+        def call(cfg, endpoint, **params):
+            if endpoint == "getTopChart":
+                raise octo.Fail("not found")
+            return {"albumList2": {"album": [{"id": "a1", "name": "A", "artist": "B"}]},
+                    "playlists": {}}
+        with mock.patch.object(octo, "call", side_effect=call):
+            r = octo.cmd_home({}, {})
+        keys = [s["key"] for s in r["sections"]]
+        self.assertNotIn("popular", keys)
+        self.assertIn("recent", keys)
+
+
 class Podcasts(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
@@ -696,6 +718,30 @@ class Podcasts(unittest.TestCase):
         self.assertEqual(calls.count(FEED), 1)      # within the hour: from the cache
         octo.run("podcasts", {"refresh": True})
         self.assertEqual(calls.count(FEED), 2)
+
+    def test_one_feed_failing_oddly_leaves_the_others(self):
+        import http.client
+        cut = "https://cut.example.invalid/feed"
+        accent = "https://caf\u00e9.example.invalid/f\u00e9ed"
+        octo.save_subscriptions([FEED, cut, accent])
+
+        def opener(req, timeout=None):
+            if req.full_url == cut:
+                raise http.client.IncompleteRead(b"<rss")
+            if req.full_url == FEED:
+                resp = mock.MagicMock()
+                resp.__enter__.return_value = resp
+                resp.read.return_value = RSS
+                resp.headers.get.return_value = "application/rss+xml"
+                return resp
+            raise ValueError("cannot be encoded")
+        with mock.patch.object(octo.WEB_OPENER, "open", side_effect=opener):
+            r = octo.run("podcasts", {})
+        errors = {s["feed"]: s["error"] for s in r["shows"]}
+        self.assertEqual(errors[FEED], "")
+        self.assertEqual(errors[cut], "feed unreachable")
+        self.assertTrue(errors[[f for f in errors if f.startswith("https://caf")][0]])
+        self.assertEqual(octo.web_url(accent), "https://caf%C3%A9.example.invalid/f%C3%A9ed")
 
     def test_a_feed_that_stops_answering_keeps_its_episodes(self):
         feeds = {FEED: RSS}
