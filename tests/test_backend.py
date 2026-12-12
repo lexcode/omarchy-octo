@@ -625,6 +625,30 @@ class Podcasts(unittest.TestCase):
         octo.run("podcasts", {"refresh": True})
         self.assertEqual(calls.count(FEED), 2)
 
+    def test_one_feed_failing_oddly_leaves_the_others(self):
+        import http.client
+        cut = "https://cut.example.invalid/feed"
+        accent = "https://caf\u00e9.example.invalid/f\u00e9ed"
+        octo.save_subscriptions([FEED, cut, accent])
+
+        def opener(req, timeout=None):
+            if req.full_url == cut:
+                raise http.client.IncompleteRead(b"<rss")
+            if req.full_url == FEED:
+                resp = mock.MagicMock()
+                resp.__enter__.return_value = resp
+                resp.read.return_value = RSS
+                resp.headers.get.return_value = "application/rss+xml"
+                return resp
+            raise ValueError("cannot be encoded")
+        with mock.patch.object(octo.WEB_OPENER, "open", side_effect=opener):
+            r = octo.run("podcasts", {})
+        errors = {s["feed"]: s["error"] for s in r["shows"]}
+        self.assertEqual(errors[FEED], "")
+        self.assertEqual(errors[cut], "feed unreachable")
+        self.assertTrue(errors[[f for f in errors if f.startswith("https://caf")][0]])
+        self.assertEqual(octo.web_url(accent), "https://caf%C3%A9.example.invalid/f%C3%A9ed")
+
     def test_a_feed_that_stops_answering_keeps_its_episodes(self):
         feeds = {FEED: RSS}
         self.serve(feeds)
